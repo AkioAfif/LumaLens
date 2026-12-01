@@ -54,6 +54,20 @@ export const BugReportUpdate = z
   });
 export type BugReportUpdate = z.infer<typeof BugReportUpdate>;
 
+/**
+ * PUT /bugs/{id} body when the caller uses a project key: only the S3 keys from POST /uploads.
+ * Status, severity and description stay admin-only.
+ */
+export const BugAttachmentUpdate = z
+  .strictObject({
+    screenshotKey: screenshotKey.optional(),
+    logKey: logKey.optional(),
+  })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'At least one of screenshotKey, logKey is required',
+  });
+export type BugAttachmentUpdate = z.infer<typeof BugAttachmentUpdate>;
+
 /** What POST /uploads can presign a PUT for. */
 export const UploadKind = z.enum(['screenshot', 'log']);
 export type UploadKind = z.infer<typeof UploadKind>;
@@ -65,15 +79,57 @@ export const UploadRequest = z.strictObject({
 });
 export type UploadRequest = z.infer<typeof UploadRequest>;
 
-/** GET /bugs query string filters. */
-export const ListQuery = z.object({
+/** GET /projects/{id}/bugs query string filters. */
+export const ProjectBugsQuery = z.object({
   status: Status.optional(),
   buildVersion: buildVersion.optional(),
+  runContext: RunContext.optional(),
 });
-export type ListQuery = z.infer<typeof ListQuery>;
+export type ProjectBugsQuery = z.infer<typeof ProjectBugsQuery>;
+
+// ---- Projects ------------------------------------------------------------
+
+const projectName = z.string().trim().min(1).max(60);
+const projectDescription = z.string().max(500);
+
+/** POST /projects body. Strict: id, keys and counters are set by the server. */
+export const ProjectCreate = z.strictObject({
+  name: projectName,
+  engine: Engine,
+  description: projectDescription.optional(),
+});
+export type ProjectCreate = z.infer<typeof ProjectCreate>;
+
+/** PUT /projects/{id} body. Engine can't change; at least one field required. */
+export const ProjectUpdate = z
+  .strictObject({
+    name: projectName.optional(),
+    description: projectDescription.optional(),
+  })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), {
+    message: 'At least one of name, description is required',
+  });
+export type ProjectUpdate = z.infer<typeof ProjectUpdate>;
+
+/** A row in LumaLensProjects. keyHash never leaves the server. */
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  engine: z.infer<typeof Engine>;
+  description?: string;
+  keyHash: string;
+  keyHint: string;
+  reportCount: number;
+  lastReportAt?: string;
+  lastBuildVersion?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export type BugReport = BugReportCreate & {
   id: string;
+  /** Set by the server from the project key; never accepted from the client. */
+  projectId: string;
   createdAt: string;
   updatedAt: string;
 };

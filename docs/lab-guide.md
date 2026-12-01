@@ -1,6 +1,6 @@
 # LumaLens — sandbox deploy guide (steps 0–5)
 
-Step-by-step walkthrough for deploying LumaLens in the **AWS Academy Cloud Foundations sandbox** and testing it. Everything goes in **us-east-1**. This is the procedure that produced the evidence in `docs/evidence/` on 26 Nov 2026.
+Step-by-step walkthrough for deploying LumaLens in the **AWS Academy Cloud Foundations sandbox** and testing it. Everything goes in **us-east-1**. The evidence in `docs/evidence/` from 26 Nov 2026 was produced with the earlier single-key version (`LUMALENS_KEY`); this guide now describes the version with **projects**: an admin key for you, and a project key per game (see [README → Projects and keys](../README.md#projects-and-keys)).
 
 Screenshots marked **📸** go in `docs/evidence/`. Each one should show the region (top-right of the console).
 
@@ -24,13 +24,13 @@ npm --prefix backend ci
 npm --prefix backend test
 ```
 
-**0.2 Generate your API key**
+**0.2 Generate your admin key**
 
 ```powershell
 node -e "console.log(require('crypto').randomBytes(24).toString('base64url'))"
 ```
 
-Copy the output into a private note, **not** the repo. This is your `LUMALENS_KEY`.
+Copy the output into a private note, **not** the repo. This is your `LUMALENS_ADMIN_KEY`. It never goes into a game build: games get a project key from the API in Step 4.
 
 **0.3 Make the evidence folder**
 
@@ -59,7 +59,7 @@ aws configure get region; echo $AWS_REGION
 
 ---
 
-## Step 1 — DynamoDB table via CloudFormation (~2 min)
+## Step 1 — DynamoDB tables via CloudFormation (~3 min)
 
 In CloudShell:
 
@@ -69,14 +69,22 @@ R=$(aws iam get-role --role-name LabRole --query Role.Arn --output text)
 aws cloudformation create-stack --stack-name lumalens-table \
   --template-body file://infra/dynamodb-table.yaml --role-arn $R
 aws cloudformation wait stack-create-complete --stack-name lumalens-table
+for t in LumaLensReports LumaLensProjects; do
+  aws dynamodb describe-table --table-name $t \
+    --query 'Table.[TableName,TableStatus,BillingModeSummary.BillingMode]' --output text
+done
 aws dynamodb describe-table --table-name LumaLensReports \
-  --query 'Table.[TableName,TableStatus,BillingModeSummary.BillingMode]' --output text
+  --query 'Table.GlobalSecondaryIndexes[].[IndexName,IndexStatus]' --output text
 ```
 
-Expected: `LumaLensReports ACTIVE PAY_PER_REQUEST`.
+Expected: `LumaLensReports ACTIVE PAY_PER_REQUEST`, `LumaLensProjects ACTIVE PAY_PER_REQUEST`, and `byProject ACTIVE`.
+
+If the stack already exists in this session (deployed before projects), use `update-stack` with the same arguments and `wait stack-update-complete`.
 
 - 📸 DynamoDB → Tables → `LumaLensReports` → **Overview**: partition key `id (String)`, capacity mode **On-demand**.
-- 📸 CloudFormation → Stacks → `lumalens-table`: **CREATE_COMPLETE**.
+- 📸 Same table → **Indexes**: `byProject`, partition key `projectId`, sort key `createdAt`.
+- 📸 DynamoDB → Tables → `LumaLensProjects` → **Overview**.
+- 📸 CloudFormation → Stacks → `lumalens-table`: **CREATE_COMPLETE** (or UPDATE_COMPLETE).
 
 ---
 
@@ -88,16 +96,17 @@ Still in CloudShell, in `~/LumaLens`:
 cd backend && npm ci && npm test && npm run build
 aws lambda create-function --function-name lumalens-api --runtime nodejs20.x \
   --architectures x86_64 --handler index.handler --role $R --timeout 10 \
-  --environment 'Variables={TABLE_NAME=LumaLensReports}' \
+  --environment 'Variables={TABLE_NAME=LumaLensReports,PROJECTS_TABLE_NAME=LumaLensProjects}' \
   --zip-file fileb://dist/function.zip
 aws lambda wait function-active --function-name lumalens-api
 ```
 
-**Add your key in the console** so it never lands in a terminal history:
+**Add your admin key in the console** so it never lands in a terminal history:
 
 1. Lambda → `lumalens-api` → **Configuration** → **Environment variables** → **Edit**.
-2. **Add environment variable**: Key `LUMALENS_KEY`, Value = your key from 0.2. Keep `TABLE_NAME`.
-3. **Save**.
+2. **Add environment variable**: Key `LUMALENS_ADMIN_KEY`, Value = your key from 0.2. Keep `TABLE_NAME` and `PROJECTS_TABLE_NAME`.
+3. If an old `LUMALENS_KEY` is there, remove it: the code no longer reads it.
+4. **Save**.
 
 Don't screenshot the Environment variables page: it shows the key.
 
@@ -127,12 +136,12 @@ Screenshots:
 
 ## Step 4 — Test the deployed API (your PC, ~5 min)
 
-**4.1 Set the URL and key** in the PowerShell window you'll run the test from:
+**4.1 Set the URL and admin key** in the PowerShell window you'll run the test from:
 
 ```powershell
 cd D:\Orca\LumaLens
 $env:LUMALENS_API_URL = "https://abc123.lambda-url.us-east-1.on.aws"   # your URL, no trailing /
-$env:LUMALENS_KEY = "<your key>"
+$env:LUMALENS_ADMIN_KEY = "<your admin key>"
 ```
 
 **4.2 Run the full CRUD test**
@@ -141,20 +150,50 @@ $env:LUMALENS_KEY = "<your key>"
 npm run test:crud
 ```
 
-Expected, in order: **401** without the key, **POST 201**, **GET 200**, **list 200**, **PUT 200**, **DELETE 204**, **GET 404**, then `RESULT: all steps passed`. The transcript is saved to `docs/evidence/crud-test.txt` with the key masked.
+Expected (24 steps), then `RESULT: all steps passed`:
+
+| Steps | What | Expected |
+|---|---|---|
+| 1 | No key | 401 |
+| 2–3 | Admin creates projects A and B | 201, each with a `projectKey` |
+| 4 | A's project key creates a bug | 201, `projectId` = A |
+| 5–8 | Admin reads the bug, lists A's and B's bugs, reads project A | 200; the bug is only in A's list; A has `reportCount` 1 |
+| 9–12 | A's key reads, lists, deletes, creates a project | 403 each (write-only) |
+| 13–14 | B's key attaches a file to / presigns an upload for A's bug | 404 each |
+| 15 | Admin key on `POST /bugs` | 403 |
+| 16–17 | Admin marks it fixed; deletes A while it has a bug | 200; 409 `project_not_empty` |
+| 18–19 | Rotate A's key; use the old one | 201; 401 |
+| 20–24 | Cleanup: delete the bug, then both projects | 204 / 404 |
+
+The transcript is saved to `docs/evidence/crud-test.txt`. The admin key never appears, and project keys show only as `llk_<projectId>.…<last 4>`.
 
 📸 The terminal output.
 
-**4.3 Leave one item in the table**
+**4.3 Leave a project and a bug in the tables**
 
 ```powershell
 node scripts/test-crud.mjs --keep --out docs/evidence/crud-keep.txt
 ```
 
-- 📸 DynamoDB → **Explore items** → `LumaLensReports`, showing the item.
-- 📸 The item opened, showing all attributes. Leave the page without saving.
+- 📸 DynamoDB → **Explore items** → `LumaLensProjects`, showing project A (`keyHash` is a hash, never the key; `reportCount` 1).
+- 📸 DynamoDB → **Explore items** → `LumaLensReports`, showing the bug with its `projectId`.
+- 📸 The bug opened, showing all attributes. Leave the page without saving.
 
-**4.4 CloudWatch logs**
+**4.4 Create a project for your game**
+
+```powershell
+$p = Invoke-RestMethod -Method Post -Uri "$env:LUMALENS_API_URL/projects" `
+  -Headers @{ 'x-lumalens-admin-key' = $env:LUMALENS_ADMIN_KEY } -ContentType 'application/json' `
+  -Body '{"name":"Moon Rover","engine":"unity"}'
+$p.project.id
+$p.projectKey
+```
+
+The project key is shown **only here**. Put it in the game's `LumaLensConfig` → **Api Key** (see `unity-client/README.md`), not in the repo. Don't screenshot it. If it's lost or leaks: `POST /projects/<id>/key` with the admin key gives a new one and the old one stops working.
+
+To see the game's reports: `GET /projects/<id>/bugs` with the admin key (newest first; filters `?status=`, `?buildVersion=`, `?runContext=`).
+
+**4.5 CloudWatch logs**
 
 - 📸 CloudWatch → **Log groups** → `/aws/lambda/lumalens-api`, showing its log streams.
 - 📸 The newest log stream, showing the test requests.
@@ -215,10 +254,10 @@ aws lambda wait function-updated --function-name lumalens-api
 **5.3 Add `BUCKET_NAME` in the console**
 
 1. Lambda → `lumalens-api` → **Configuration** → **Environment variables** → **Edit**.
-2. **Add environment variable**: Key `BUCKET_NAME`, Value `lumalens-shots-542230`. **Keep** `TABLE_NAME` and `LUMALENS_KEY`.
+2. **Add environment variable**: Key `BUCKET_NAME`, Value `lumalens-shots-542230`. **Keep** `TABLE_NAME`, `PROJECTS_TABLE_NAME` and `LUMALENS_ADMIN_KEY`.
 3. **Save**.
 
-> Don't do this with `aws lambda update-function-configuration --environment ...`: it **replaces every** environment variable, so it would delete `LUMALENS_KEY` and `TABLE_NAME` unless you retype them (and then the key is in your shell history).
+> Don't do this with `aws lambda update-function-configuration --environment ...`: it **replaces every** environment variable, so it would delete the others unless you retype them (and then the admin key is in your shell history).
 
 **5.4 Run the upload test** (your PC, same PowerShell window as Step 4)
 
@@ -226,7 +265,7 @@ aws lambda wait function-updated --function-name lumalens-api
 node scripts/test-crud.mjs --uploads --out docs/evidence/uploads-test.txt
 ```
 
-Expected: the Step 4 CRUD steps, then **U1 POST 201**, **U2/U3 POST /uploads 201**, **U4/U5 S3 PUT 200**, **U6 PUT 200**, **U7 GET 200**, `Keys stored on the report: PASS`, and `RESULT: all steps passed`.
+Expected: the Step 4 steps, then **U1 POST 201** (with A's key), **U2/U3 POST /uploads 201**, `PASS: S3 keys are under project A's prefix`, **U4/U5 S3 PUT 200**, **U6 PUT 200**, **U7 GET 200**, `PASS: keys stored on the report`, and `RESULT: all steps passed`. Project A is left in place with the upload bug (it can't be deleted while it has bugs); project B is deleted.
 
 This is the second quick check. If **U4/U5 return 403**:
 
@@ -241,25 +280,26 @@ This is the second quick check. If **U4/U5 return 403**:
 - 📸 S3 → `lumalens-shots-542230` → bucket overview (region us-east-1).
 - 📸 Bucket → **Permissions** → **Block public access**: all four settings **On**.
 - 📸 CloudFormation → Stacks → `lumalens-bucket`: **CREATE_COMPLETE**, and its **Outputs** tab with `BucketName` (skip if you used the console fallback; screenshot the lifecycle rule instead).
-- 📸 Bucket → **Objects** → `screenshots/` and `logs/`, each showing the `<bugId>` object uploaded by U4/U5.
+- 📸 Bucket → **Objects** → `screenshots/<projectId>/` and `logs/<projectId>/`, each showing the `<bugId>` object uploaded by U4/U5.
 - 📸 The terminal output of the upload test.
 
 ---
 
 ## Step 6 — Unity client end-to-end (your PC, ~10 min)
 
-Needs Unity 6000.6.5f1 and **Unity Hub open and signed in** (batchmode gets its license from Hub). In the same PowerShell window as Step 4 (with `LUMALENS_API_URL` and `LUMALENS_KEY` set):
+Needs Unity 6000.6.5f1 and **Unity Hub open and signed in** (batchmode gets its license from Hub). In the same PowerShell window as Step 4 (with `LUMALENS_API_URL` and `LUMALENS_ADMIN_KEY` set):
 
 ```powershell
 npm run test:unity-e2e
 ```
 
-The script builds a throwaway Unity project in your temp folder, runs a PlayMode test (`runContext: editor`), then builds and runs a small Windows player (`runContext: build`; a 960×540 window opens for ~15 s). Each sends a manual report, a `Debug.LogError` and an exception. The script then checks all six arrived through `GET /bugs?buildVersion=e2e-…` and prints the `envSnapshot` differences between editor and build. Expected: `RESULT: all checks passed`. The transcript is saved to `docs/evidence/unity-e2e.txt` with the key masked. The reports stay in the table.
+The script first creates a project `Unity E2E <run id>` with the admin key, and gives Unity only that **project key** (as `LUMALENS_KEY`), the same way a game would get it. It then builds a throwaway Unity project in your temp folder, runs a PlayMode test (`runContext: editor`), then builds and runs a small Windows player (`runContext: build`; a 960×540 window opens for ~15 s). Each sends a manual report, a `Debug.LogError` and an exception. The script then checks all six arrived in the project through `GET /projects/<id>/bugs?buildVersion=e2e-…`, that the project's `reportCount` and `lastBuildVersion` moved, and prints the `envSnapshot` differences between editor and build. Expected: `RESULT: all checks passed`. The transcript is saved to `docs/evidence/unity-e2e.txt` with both keys masked, and names the project id. The project and its reports stay in the tables.
 
 - 📸 The terminal output.
-- 📸 DynamoDB → **Explore items**, filtered on `buildVersion` = the run id, showing the editor and build reports.
+- 📸 DynamoDB → **Explore items** → `LumaLensProjects`, showing the E2E project.
+- 📸 DynamoDB → **Explore items** → `LumaLensReports`, filtered on `projectId` = that project's id, showing the editor and build reports.
 
-If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-only <run id>`.
+If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-only <run id> --project <project id>`.
 
 ---
 
@@ -270,11 +310,17 @@ If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-
 | `not authorized to perform: dynamodb:CreateTable` | Created from the console or CLI as the sandbox user. Use the CloudFormation stack with `--role-arn` LabRole (Step 1) |
 | `not authorized to perform: apigateway:POST` | API Gateway is blocked in the sandbox. Use the Function URL (Step 3) |
 | `500 internal_error` on every call | Handler isn't `index.handler`, or `TABLE_NAME` is wrong or missing |
+| `500 internal_error` on project routes and every project-key call | `PROJECTS_TABLE_NAME` is missing (CloudWatch shows `PROJECTS_TABLE_NAME env var is not set`) |
+| `500 internal_error` on `GET /projects/{id}/bugs` or `DELETE /projects/{id}` | The `byProject` index is missing or still being built. Check Step 1's last command |
 | `500 internal_error` only on `POST /uploads` | `BUCKET_NAME` is missing (CloudWatch shows `BUCKET_NAME env var is not set`) |
-| `404 not_found` on `POST /uploads` | The `bugId` doesn't exist in the table |
+| `404 not_found` on `POST /uploads` | The `bugId` doesn't exist, or (with a project key) belongs to another project |
+| `403 forbidden` with a project key | The project key is write-only: reading, listing and deleting need the admin key |
+| `403 forbidden` on `POST /bugs` with the admin key | Bugs are created with a project key, which says which project they belong to |
+| `409 project_not_empty` | Delete the project's bugs first (`GET /projects/<id>/bugs`, then `DELETE /bugs/<id>`) |
 | S3 PUT `403 SignatureDoesNotMatch` | Wrong `Content-Type` on the PUT |
 | Bucket stack ROLLBACK_COMPLETE | LabRole can't create the bucket via CloudFormation, or the name is taken. Use the Step 5.1 fallback |
-| `401` even with the key | `LUMALENS_KEY` in Lambda doesn't match your PowerShell value (watch for extra spaces) |
+| `401` with the admin key | `LUMALENS_ADMIN_KEY` in Lambda doesn't match your PowerShell value (watch for extra spaces), or it isn't set |
+| `401` with a project key | The key was rotated, the project was deleted, or the key was copied incompletely. Make a new one with `POST /projects/<id>/key` |
 | `403 Forbidden` from the Function URL | One of the two `add-permission` statements is missing |
 | `Unable to locate credentials` | You're in the AWS Academy page terminal. Use CloudShell |
 | Timeout | Lambda timeout still at the 3 s default |
@@ -286,6 +332,7 @@ If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-
 - [x] Sandbox session running
 - [x] CloudShell: `aws sts get-caller-identity` and region
 - [x] DynamoDB `LumaLensReports` overview (partition key `id`, on-demand)
+- [ ] DynamoDB `LumaLensReports` index `byProject`, and `LumaLensProjects` overview
 - [x] CloudFormation stack `lumalens-table` CREATE_COMPLETE
 - [x] Lambda `lumalens-api` overview
 - [x] Lambda execution role LabRole
@@ -294,6 +341,7 @@ If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-
 - [x] CloudWatch log group and log events
 - [ ] `npm run test:crud` terminal output
 - [x] DynamoDB Explore items with the kept item, and the item detail
+- [ ] DynamoDB Explore items: the kept project in `LumaLensProjects`, and its bug with `projectId`
 - [x] S3 bucket `lumalens-shots-542230` overview
 - [x] S3 Block Public Access (all four on)
 - [x] CloudFormation stack `lumalens-bucket` CREATE_COMPLETE + Outputs (or the console fallback's lifecycle rule)

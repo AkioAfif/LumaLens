@@ -1,8 +1,17 @@
 openapi: 3.0.3
 info:
   title: LumaLens API
-  version: 0.1.0
-  description: Engine-agnostic bug-capture API for game builds.
+  version: 0.2.0
+  description: |
+    Engine-agnostic bug-capture API for game builds, grouped by project.
+
+    Two credentials:
+    - **Admin key** (`x-lumalens-admin-key`): everything. Manage projects; read, update and delete any bug.
+    - **Project key** (`x-lumalens-key`, format `llk_<projectId>.<secret>`): ships inside game builds and is
+      **write-only** for its own project. It may only call `POST /bugs`, `POST /uploads` and `PUT /bugs/{id}`
+      (S3 keys only). Any other route returns 403 `forbidden`. A bug of another project is reported as 404.
+
+    A missing or wrong key is 401 on every route. If both headers are sent, only the admin key is checked.
 servers:
   - url: https://{urlId}.lambda-url.us-east-1.on.aws
     description: Lambda Function URL (deployed in the AWS Academy sandbox)
@@ -15,41 +24,174 @@ servers:
       apiId:
         default: your-api-id
 security:
-  - ApiKeyAuth: []
+  - AdminKey: []
 tags:
+  - name: projects
+    description: Projects and their keys (admin key)
   - name: bugs
-    description: Bug report CRUD
+    description: Bug reports
   - name: uploads
     description: Presigned S3 upload URLs for screenshots and logs
 paths:
-  /bugs:
+  /projects:
     post:
-      tags: [bugs]
-      operationId: createBug
-      summary: Create a bug report
+      tags: [projects]
+      operationId: createProject
+      summary: Create a project and its key
+      description: The full `projectKey` is returned here only. The server keeps its hash.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/BugReportCreate'
+              $ref: '#/components/schemas/ProjectCreate'
       responses:
         '201':
           description: Created
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/BugReport'
+                $ref: '#/components/schemas/ProjectCreated'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
     get:
+      tags: [projects]
+      operationId: listProjects
+      summary: List projects
+      description: Most recent report first. Projects without reports come last, newest created first.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, count]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Project'
+                  count:
+                    type: integer
+                    minimum: 0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /projects/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [projects]
+      operationId: getProject
+      summary: Get one project
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [projects]
+      operationId: updateProject
+      summary: Rename a project or change its description
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdate'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [projects]
+      operationId: deleteProject
+      summary: Delete an empty project
+      description: No cascade. A project that still has bugs returns 409 `project_not_empty`; delete its bugs first.
+      responses:
+        '204':
+          description: Deleted (empty body)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The project still has bugs (`project_not_empty`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /projects/{id}/key:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [projects]
+      operationId: rotateProjectKey
+      summary: Replace the project key
+      description: The old key stops working at once. The new key is returned here only.
+      responses:
+        '201':
+          description: New key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projectKey]
+                properties:
+                  projectKey:
+                    $ref: '#/components/schemas/ProjectKey'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /projects/{id}/bugs:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
       tags: [bugs]
-      operationId: listBugs
-      summary: List bug reports (newest first, max 500)
+      operationId: listProjectBugs
+      summary: List a project's bug reports (newest first, max 500)
       parameters:
         - name: status
           in: query
@@ -63,6 +205,11 @@ paths:
             type: string
             minLength: 1
             maxLength: 32
+        - name: runContext
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RunContext'
       responses:
         '200':
           description: OK
@@ -84,6 +231,42 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /bugs:
+    post:
+      tags: [bugs]
+      operationId: createBug
+      summary: Create a bug report in the key's project
+      description: |
+        Project key only (the admin key gets 403, since it names no project). The server sets
+        `projectId` from the key, and updates the project's `reportCount`, `lastReportAt` and
+        `lastBuildVersion`.
+      security:
+        - ProjectKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BugReportCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BugReport'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
   /uploads:
@@ -92,12 +275,16 @@ paths:
       operationId: createUpload
       summary: Get a presigned S3 PUT URL for a bug's screenshot or log
       description: |
-        Returns a presigned PutObject URL for `screenshots/<bugId>.png` (`image/png`) or
-        `logs/<bugId>.txt` (`text/plain`), valid for `expiresIn` seconds. Upload with
-        `PUT <uploadUrl>` and the exact `Content-Type` returned (no `x-lumalens-key`; S3 expects 200).
+        Returns a presigned PutObject URL for `screenshots/<projectId>/<bugId>.png` (`image/png`) or
+        `logs/<projectId>/<bugId>.txt` (`text/plain`), valid for `expiresIn` seconds. Upload with
+        `PUT <uploadUrl>` and the exact `Content-Type` returned (no LumaLens header; S3 expects 200).
         This route does not change the report: store the key afterwards with
         `PUT /bugs/{id}` (`screenshotKey` / `logKey`). Requesting the same kind twice
         returns a URL for the same key, so a new upload overwrites the old object.
+        With a project key, a bug of another project is 404.
+      security:
+        - AdminKey: []
+        - ProjectKey: []
       requestBody:
         required: true
         content:
@@ -140,6 +327,8 @@ paths:
                 $ref: '#/components/schemas/BugReport'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -148,6 +337,13 @@ paths:
       tags: [bugs]
       operationId: updateBug
       summary: Update status, severity, description, or the S3 keys
+      description: |
+        Admin key: any field of `BugReportUpdate`.
+        Project key: only `screenshotKey` and `logKey`, each exactly the key `POST /uploads` returned for
+        this bug; a bug of another project is 404.
+      security:
+        - AdminKey: []
+        - ProjectKey: []
       requestBody:
         required: true
         content:
@@ -178,16 +374,32 @@ paths:
           description: Deleted (empty body)
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
-    ApiKeyAuth:
+    AdminKey:
+      type: apiKey
+      in: header
+      name: x-lumalens-admin-key
+      description: Matches the Lambda env var LUMALENS_ADMIN_KEY. Never ship it in a build.
+    ProjectKey:
       type: apiKey
       in: header
       name: x-lumalens-key
+      description: A project key (`llk_<projectId>.<secret>`) from POST /projects or POST /projects/{id}/key.
+  parameters:
+    ProjectId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
   responses:
     BadRequest:
       description: Invalid JSON (`invalid_json`) or validation failure (`validation_failed`)
@@ -196,13 +408,19 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: Missing or wrong x-lumalens-key
+      description: Missing or wrong key (`unauthorized`)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: A project key on a route it may not call, or the admin key on POST /bugs (`forbidden`)
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
-      description: Bug report or route not found
+      description: Resource or route not found, or a bug of another project (`not_found`)
       content:
         application/json:
           schema:
@@ -235,9 +453,84 @@ components:
     CoordSpace:
       type: string
       enum: [2d, 3d]
+    ProjectKey:
+      type: string
+      pattern: '^llk_[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$'
+      description: Shown once. Put it in the game's LumaLens config (Unity `LumaLensConfig.apiKey`).
+    ProjectCreate:
+      type: object
+      additionalProperties: false
+      required: [name, engine]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+          description: Trimmed; must not be blank
+        engine:
+          $ref: '#/components/schemas/Engine'
+        description:
+          type: string
+          maxLength: 500
+    ProjectUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: At least one of name, description. The engine can't change.
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 60
+        description:
+          type: string
+          maxLength: 500
+    Project:
+      type: object
+      required: [id, name, engine, keyHint, reportCount, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        engine:
+          $ref: '#/components/schemas/Engine'
+        description:
+          type: string
+        keyHint:
+          type: string
+          description: Last 4 characters of the current key, for display as `llk_…a1B2`
+          example: a1B2
+        reportCount:
+          type: integer
+          minimum: 0
+          description: Reports received so far (not lowered when a bug is deleted)
+        lastReportAt:
+          type: string
+          format: date-time
+          description: Absent until the first report
+        lastBuildVersion:
+          type: string
+          description: buildVersion of the latest report
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    ProjectCreated:
+      type: object
+      required: [project, projectKey]
+      properties:
+        project:
+          $ref: '#/components/schemas/Project'
+        projectKey:
+          $ref: '#/components/schemas/ProjectKey'
     BugReportCreate:
       type: object
       additionalProperties: false
+      description: id, projectId, createdAt and updatedAt are set by the server and rejected here.
       required: [title, severity, engine, runContext, buildVersion, platform]
       properties:
         title:
@@ -289,7 +582,9 @@ components:
       type: object
       additionalProperties: false
       minProperties: 1
-      description: At least one of status, severity, description, screenshotKey, logKey.
+      description: |
+        At least one of status, severity, description, screenshotKey, logKey.
+        A project key may only send screenshotKey and logKey.
       properties:
         status:
           $ref: '#/components/schemas/Status'
@@ -303,13 +598,13 @@ components:
           maxLength: 200
           pattern: '^screenshots/'
           description: S3 key from POST /uploads (kind `screenshot`)
-          example: screenshots/11111111-2222-4333-8444-555555555555.png
+          example: screenshots/99999999-8888-4777-8666-555555555555/11111111-2222-4333-8444-555555555555.png
         logKey:
           type: string
           maxLength: 200
           pattern: '^logs/'
           description: S3 key from POST /uploads (kind `log`)
-          example: logs/11111111-2222-4333-8444-555555555555.txt
+          example: logs/99999999-8888-4777-8666-555555555555/11111111-2222-4333-8444-555555555555.txt
     UploadRequest:
       type: object
       additionalProperties: false
@@ -332,7 +627,7 @@ components:
           description: Presigned S3 PutObject URL
         key:
           type: string
-          example: screenshots/11111111-2222-4333-8444-555555555555.png
+          example: screenshots/99999999-8888-4777-8666-555555555555/11111111-2222-4333-8444-555555555555.png
         contentType:
           type: string
           enum: [image/png, text/plain]
@@ -345,6 +640,7 @@ components:
       type: object
       required:
         - id
+        - projectId
         - title
         - severity
         - status
@@ -359,6 +655,10 @@ components:
         id:
           type: string
           format: uuid
+        projectId:
+          type: string
+          format: uuid
+          description: Set by the server from the project key
         title:
           type: string
           minLength: 1
