@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   DeleteCommand,
@@ -33,6 +33,7 @@ import {
   ProjectBugsQuery,
   ProjectCreate,
   ProjectUpdate,
+  DownloadRequest,
   UploadRequest,
   type ProjectRecord,
   type UploadKind,
@@ -452,6 +453,37 @@ async function createUpload({ bugId, kind }: UploadRequest, caller: Caller): Pro
   return created({ uploadUrl, key, contentType, expiresIn: UPLOAD_URL_TTL });
 }
 
+// ---- Downloads -----------------------------------------------------------
+
+/**
+ * Admin only (a project key gets 403 from the router). Presigns a GetObject URL for the
+ * screenshot or log stored on a bug, so the dashboard can show it. The key comes from the bug
+ * item, never from the request, and a bug without that file attached is 404. Only `host` is
+ * signed, so an <img src> or a plain fetch() can use the URL.
+ */
+async function createDownload({ bugId, kind }: DownloadRequest): Promise<HttpResponse> {
+  const bucket = process.env.BUCKET_NAME;
+  if (!bucket) {
+    console.error('BUCKET_NAME env var is not set; cannot presign downloads');
+    return internalError();
+  }
+
+  const res = await ddb.send(new GetCommand({
+    TableName: tableName(),
+    Key: { id: bugId },
+    ProjectionExpression: 'id, screenshotKey, logKey',
+  }));
+  const key = res.Item?.[kind === 'screenshot' ? 'screenshotKey' : 'logKey'];
+  if (typeof key !== 'string' || key === '') return notFound();
+
+  const downloadUrl = await getSignedUrl(
+    s3,
+    new GetObjectCommand({ Bucket: bucket, Key: key }),
+    { expiresIn: UPLOAD_URL_TTL },
+  );
+  return ok({ downloadUrl, key, contentType: UPLOAD_TARGETS[kind].contentType, expiresIn: UPLOAD_URL_TTL });
+}
+
 // ---- Router --------------------------------------------------------------
 
 async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse> {
@@ -473,6 +505,11 @@ async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse>
 
   if (path === '/uploads') {
     if (method === 'POST') return createUpload(validate(UploadRequest, parseBody(event)), caller);
+    return notFound();
+  }
+
+  if (path === '/downloads') {
+    if (method === 'POST') return createDownload(validate(DownloadRequest, parseBody(event)));
     return notFound();
   }
 

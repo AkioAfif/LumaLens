@@ -835,6 +835,97 @@ describe('POST /uploads', () => {
   });
 });
 
+describe('POST /downloads', () => {
+  const SHOT_KEY = `screenshots/${PROJECT_ID}/${ID}.png`;
+  const LOG_KEY = `logs/${PROJECT_ID}/${ID}.txt`;
+  const withFiles = () =>
+    ddbMock.on(GetCommand, { TableName: REPORTS }).resolves({
+      Item: { id: ID, projectId: PROJECT_ID, screenshotKey: SHOT_KEY, logKey: LOG_KEY },
+    });
+
+  it('401 without any key', async () => {
+    const res = await handler(event('POST', '/downloads', { key: null, body: { bugId: ID, kind: 'screenshot' } }));
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('403 for a project key: game builds can only write', async () => {
+    withFiles();
+    const res = await handler(asProject('POST', '/downloads', { body: { bugId: ID, kind: 'screenshot' } }));
+    expect(res.statusCode).toBe(403);
+    expect(reportCalls()).toHaveLength(0);
+  });
+
+  it.each([
+    ['missing kind', { bugId: ID }],
+    ['bad kind', { bugId: ID, kind: 'video' }],
+    ['non-uuid bugId', { bugId: '../etc/passwd', kind: 'log' }],
+    ['unknown field', { bugId: ID, kind: 'log', key: 'logs/evil.txt' }],
+  ])('400 validation_failed on %s', async (_label, body) => {
+    const res = await handler(event('POST', '/downloads', { body }));
+    expect(res.statusCode).toBe(400);
+    expect(parse(res.body).error).toBe('validation_failed');
+    expect(reportCalls()).toHaveLength(0);
+  });
+
+  it('404 not_found when the bug does not exist', async () => {
+    ddbMock.on(GetCommand, { TableName: REPORTS }).resolves({});
+    const res = await handler(event('POST', '/downloads', { body: { bugId: ID, kind: 'screenshot' } }));
+    expect(res.statusCode).toBe(404);
+    const get = ddbMock.commandCalls(GetCommand, { TableName: REPORTS })[0]!.args[0].input;
+    expect(get).toMatchObject({ Key: { id: ID }, ProjectionExpression: 'id, screenshotKey, logKey' });
+  });
+
+  it.each([['screenshot'], ['log']])('404 not_found when the bug has no %s attached', async (kind) => {
+    ddbMock.on(GetCommand, { TableName: REPORTS }).resolves({ Item: { id: ID, projectId: PROJECT_ID } });
+    const res = await handler(event('POST', '/downloads', { body: { bugId: ID, kind } }));
+    expect(res.statusCode).toBe(404);
+    expect(parse(res.body)).toEqual({ error: 'not_found' });
+  });
+
+  it.each([
+    ['screenshot', SHOT_KEY, 'image/png'],
+    ['log', LOG_KEY, 'text/plain'],
+  ])('200 with a presigned GET URL for the stored %s key', async (kind, key, contentType) => {
+    withFiles();
+    const res = await handler(event('POST', '/downloads', { body: { bugId: ID, kind } }));
+    expect(res.statusCode).toBe(200);
+    const body = parse(res.body);
+    expect(body).toMatchObject({ key, contentType, expiresIn: 300 });
+    expect(Object.keys(body).sort()).toEqual(['contentType', 'downloadUrl', 'expiresIn', 'key']);
+
+    const url = new URL(body.downloadUrl);
+    expect(url.protocol).toBe('https:');
+    expect(url.hostname).toContain(BUCKET);
+    expect(url.pathname).toContain(key);
+    expect(url.searchParams.get('X-Amz-Expires')).toBe('300');
+    expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/);
+    // Only host is signed: a plain <img src> or fetch() can use it without extra headers.
+    expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe('host');
+  });
+
+  it('presigns the key stored on the bug, not one built from the request', async () => {
+    const legacy = `screenshots/${ID}.png`;
+    ddbMock.on(GetCommand, { TableName: REPORTS }).resolves({ Item: { id: ID, screenshotKey: legacy } });
+    const res = await handler(event('POST', '/downloads', { body: { bugId: ID, kind: 'screenshot' } }));
+    expect(res.statusCode).toBe(200);
+    expect(parse(res.body).key).toBe(legacy);
+  });
+
+  it('500 internal_error and logs when BUCKET_NAME is missing', async () => {
+    delete process.env.BUCKET_NAME;
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    withFiles();
+    const res = await handler(event('POST', '/downloads', { body: { bugId: ID, kind: 'log' } }));
+    expect(res.statusCode).toBe(500);
+    expect(spy).toHaveBeenCalledWith(expect.stringContaining('BUCKET_NAME'));
+  });
+
+  it('404 on GET /downloads', async () => {
+    const res = await handler(event('GET', '/downloads'));
+    expect(res.statusCode).toBe(404);
+  });
+});
+
 describe('DELETE /bugs/{id}', () => {
   it('204 with empty body', async () => {
     ddbMock.on(DeleteCommand).resolves({});

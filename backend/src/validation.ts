@@ -79,6 +79,13 @@ export const UploadRequest = z.strictObject({
 });
 export type UploadRequest = z.infer<typeof UploadRequest>;
 
+/** POST /downloads body (admin key). Same shape as an upload request. Strict. */
+export const DownloadRequest = z.strictObject({
+  bugId: z.uuid(),
+  kind: UploadKind,
+});
+export type DownloadRequest = z.infer<typeof DownloadRequest>;
+
 /** GET /projects/{id}/bugs query string filters. */
 export const ProjectBugsQuery = z.object({
   status: Status.optional(),
