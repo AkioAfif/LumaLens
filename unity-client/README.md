@@ -76,6 +76,8 @@ Skipped automatically:
 - **Screenshot** in a batch-mode Editor (`-batchmode`, as in CI tests) and without a graphics device (`-nographics`).
 - **Log** on WebGL, which has no log file.
 
+**Direct3D 12** (Unity 6's default graphics API on Windows): Unity's screen capture returns nothing there. Tested on 6000.6.5f1; `CaptureScreenshotAsTexture`, `CaptureScreenshotIntoRenderTexture` and `CaptureScreenshot` all fail. The client then renders the game's cameras into a texture instead. With URP/HDRP that is `Camera.main` and its camera stack. The picture is the same, except that **Screen Space - Overlay** canvases are missing, and the Console says so once per session. If you need UI in screenshots, use a Screen Space - Camera canvas, or put Direct3D 11 first in Player Settings → Other Settings → Graphics APIs for Windows.
+
 **Privacy:** `Player.log` can contain local file paths, the Windows user name and anything the game logs. Turn **Attach Log** off if that matters for your players.
 
 ## Limits
