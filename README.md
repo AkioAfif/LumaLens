@@ -94,10 +94,11 @@ From the repo root:
 npm ci
 npm run lint:openapi   # validate docs/openapi.yaml
 npm run test:crud      # CRUD cycle against the deployed API (see Deploy, step 4)
+npm run test:unity-e2e # Unity client editor + build reports against the deployed API (docs/lab-guide.md, step 6)
 npm run deploy         # upload function.zip to lumalens-api (see Deploy, step 6)
 ```
 
-Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy and CRUD test), `unity-client/` and `webgl-snippet/` (placeholders for later weeks).
+Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy and CRUD test), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (placeholder, Week 14+).
 
 ## Deploy (AWS Academy sandbox)
 
