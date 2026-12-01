@@ -83,9 +83,9 @@ Skipped automatically:
 ## Limits
 
 - **The project key ships inside the build** and can be extracted. It is write-only for its own project: whoever extracts it can send reports to that project, but can't read any reports or touch other projects. If a key leaks, rotate it (`POST /projects/<id>/key`) and ship the new one; other projects are unaffected. Per-user login is future work (see the design brief).
-- **WebGL builds** call the API from the browser, so the Function URL needs CORS for the itch.io origin first (Week 14).
+- **WebGL builds** call the API from the browser, so the Function URL needs CORS ([lab guide, Step 3](../docs/lab-guide.md); check with `npm run test:cors`). If the build never starts, the in-game client can't report it: add the [WebGL loader snippet](../webgl-snippet/README.md) for load failures.
 - iOS and other platforms the API has no value for are skipped with a warning.
-- **WebGL screenshots** call `POST /uploads` from the browser too, so they need the same Function URL CORS. The S3 bucket already allows the PUT.
+- **WebGL screenshots** call `POST /uploads` and PUT to S3 from the browser too: the same Function URL CORS, plus the bucket's CORS rule (already in `infra/s3-bucket.yaml`).
 - No offline retry queue: a report or upload that fails is not retried.
 
 ## Demo

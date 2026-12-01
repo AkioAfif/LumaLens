@@ -120,17 +120,29 @@ aws lambda add-permission --function-name lumalens-api --statement-id FunctionUr
 aws lambda add-permission --function-name lumalens-api --statement-id FunctionUrlInvoke \
   --action lambda:InvokeFunction --principal '*' --invoked-via-function-url
 aws lambda create-function-url-config --function-name lumalens-api --auth-type NONE \
+  --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","PUT","DELETE"],"AllowHeaders":["content-type","x-lumalens-key","x-lumalens-admin-key"],"MaxAge":3600}' \
   --query FunctionUrl --output text
 ```
 
 The last line prints the URL, for example `https://abc123.lambda-url.us-east-1.on.aws/`. Save it.
+
+**CORS** (`--cors`) lets a browser call the API: a WebGL build, the loader snippet in `webgl-snippet/`, and later the dashboard. A browser first sends a preflight `OPTIONS` request without any key; with this setting the Function URL answers it itself, without running the Lambda (which would reply 401). The Lambda code adds no CORS headers of its own, and must not: the same header twice makes the browser reject the response. The Windows build doesn't need CORS.
+
+If the URL already exists without CORS (created before this step had `--cors`), add it:
+
+```bash
+aws lambda update-function-url-config --function-name lumalens-api \
+  --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","PUT","DELETE"],"AllowHeaders":["content-type","x-lumalens-key","x-lumalens-admin-key"],"MaxAge":3600}'
+```
+
+`"*"` allows any website to call the API. That's fine for the course: every call still needs a key, and a project key can only write to its own project. For a real release, put the exact origin the game is served from instead. On itch.io that's the HTML5 CDN domain, not `itch.io`: open the game page, DevTools → Network, and copy the `Origin` header of the request to the Function URL. Use the same list for the bucket's `AllowedOrigins` (`infra/s3-bucket.yaml`), then check with `npm run test:cors -- --blocked-origin https://example.com` (Step 7).
 
 Screenshots:
 
 - 📸 Lambda → `lumalens-api` → function **Overview** (shows the Function URL).
 - 📸 **Configuration → Permissions**: execution role **LabRole**.
 - 📸 Same page, scrolled to **Resource-based policy statements** (`FunctionUrlPublic` and `FunctionUrlInvoke`).
-- 📸 **Configuration → Function URL**: the URL and Auth type **NONE**.
+- 📸 **Configuration → Function URL**: the URL, Auth type **NONE**, and the **CORS** settings (allow origin, methods, headers).
 
 ---
 
@@ -303,6 +315,30 @@ If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-
 
 ---
 
+## Step 7 — CORS and the WebGL loader snippet (Week 14, your PC, ~15 min)
+
+**7.1 CORS test.** In the same PowerShell window (with `LUMALENS_API_URL` and `LUMALENS_ADMIN_KEY` set):
+
+```powershell
+npm run test:cors
+```
+
+It checks what a browser sees:
+- The preflight for `POST /bugs`, `POST /uploads` and `PUT /bugs/{id}` with `x-lumalens-key`, and for `GET /projects` with `x-lumalens-admin-key`, answers 2xx and allows the origin, method and headers.
+- Real responses, including a 401, carry `access-control-allow-origin`.
+- The S3 bucket's preflight for a presigned screenshot `PUT` passes. For that it creates a throwaway project and bug, and deletes both at the end.
+
+Expected: `RESULT: all checks passed`. The transcript is saved to `docs/evidence/cors-test.txt`. Without CORS on the Function URL, every preflight returns `401` and the run fails.
+
+- 📸 The terminal output.
+
+**7.2 WebGL load failure** (optional, needs a WebGL build). Install the LumaLens WebGL template (`webgl-snippet/README.md`), build with **Compression Format: Brotli** and **Decompression Fallback off**, and serve the build folder with a server that doesn't set `Content-Encoding`, for example `python -m http.server 8000`. Open `http://localhost:8000`: the game fails to load, and the snippet sends a report with `platform: webgl` and `envSnapshot.failure: compression` to the project. Check it with `GET /projects/<id>/bugs` and the admin key.
+
+- 📸 The browser with the error, and DevTools → Network showing the `OPTIONS` (preflight) and `POST /bugs` (201) requests to the Function URL.
+- 📸 The report in DynamoDB **Explore items**, or the `GET /projects/<id>/bugs` output.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -324,6 +360,10 @@ If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-
 | `403 Forbidden` from the Function URL | One of the two `add-permission` statements is missing |
 | `Unable to locate credentials` | You're in the AWS Academy page terminal. Use CloudShell |
 | Timeout | Lambda timeout still at the 3 s default |
+| Browser console: `blocked by CORS policy: Response to preflight request doesn't pass access control check` | The Function URL has no CORS. Run the `update-function-url-config --cors` command in Step 3 |
+| Browser console: `Request header field x-lumalens-key is not allowed` | `AllowHeaders` is missing that header. Re-run the Step 3 CORS command |
+| Browser console: `The 'Access-Control-Allow-Origin' header contains multiple values` | CORS headers are added twice. Don't add CORS headers in the Lambda as well as on the Function URL |
+| WebGL screenshot `PUT` to S3 blocked by CORS | The bucket's CORS rule is missing (Step 5) or doesn't list the game's origin |
 
 ---
 
@@ -347,3 +387,6 @@ If only the API check needs repeating: `node scripts/unity-e2e/run.mjs --verify-
 - [x] CloudFormation stack `lumalens-bucket` CREATE_COMPLETE + Outputs (or the console fallback's lifecycle rule)
 - [x] S3 objects under `screenshots/` and `logs/` after the upload test
 - [x] Upload test terminal output
+- [ ] Lambda Function URL configuration showing the CORS settings
+- [ ] `npm run test:cors` terminal output
+- [ ] WebGL load failure: browser + DevTools Network, and the report in the project (optional)
