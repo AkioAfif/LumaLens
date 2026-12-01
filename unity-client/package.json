@@ -1,9 +1,15 @@
 {
   "name": "com.lumalens.client",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "LumaLens Client",
-  "description": "Sends bug reports from Unity editor sessions and builds to a LumaLens API. Captures errors and exceptions automatically and attaches an environment snapshot so editor and build runs can be compared.",
+  "description": "Sends bug reports from Unity editor sessions and builds to a LumaLens API. Captures errors and exceptions automatically and attaches an environment snapshot so editor and build runs can be compared, plus a screenshot and log tail for manual reports and exceptions.",
   "unity": "6000.0",
+  "dependencies": {
+    "com.unity.modules.imageconversion": "1.0.0",
+    "com.unity.modules.jsonserialize": "1.0.0",
+    "com.unity.modules.screencapture": "1.0.0",
+    "com.unity.modules.unitywebrequest": "1.0.0"
+  },
   "author": {
     "name": "Akio Afif"
   },

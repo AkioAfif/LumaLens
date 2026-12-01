@@ -39,7 +39,8 @@ namespace LumaLens
                 Debug.LogWarning($"{LogPrefix} Rate limit reached; report \"{title}\" dropped.");
                 return;
             }
-            pendingQueue.Enqueue(new PendingReport(title, description, severity, Source.Manual, position, coordSpace));
+            pendingQueue.Enqueue(new PendingReport(title, description, severity, Source.Manual, position, coordSpace,
+                Attachments.IsWanted(Source.Manual, null)));
         }
 
         /// <summary>Starts reporting with the given config. Called automatically when a config is found in Resources.</summary>
@@ -105,6 +106,8 @@ namespace LumaLens
         {
             if (type != LogType.Error && type != LogType.Exception && type != LogType.Assert) return;
             if (condition != null && condition.StartsWith(LogPrefix, StringComparison.Ordinal)) return;
+            // Unity's own error for a failed screenshot (retried by ScreenshotCapture), not a game bug.
+            if (ScreenshotCapture.IsCapturing) return;
             var currentThrottle = throttle;
             if (currentThrottle == null) return;
             if (!currentThrottle.TryAcquire(type + "|" + condition + "|" + stackTrace)) return;
@@ -114,7 +117,8 @@ namespace LumaLens
             string title = newline >= 0 ? message.Substring(0, newline).TrimEnd('\r') : message;
             string description = string.IsNullOrEmpty(stackTrace) ? message : message + "\n\n" + stackTrace;
             var severity = type == LogType.Exception ? Severity.High : Severity.Medium;
-            pendingQueue.Enqueue(new PendingReport(title, description, severity, Source.Auto, null, CoordSpace.ThreeD));
+            pendingQueue.Enqueue(new PendingReport(title, description, severity, Source.Auto, null, CoordSpace.ThreeD,
+                Attachments.IsWanted(Source.Auto, type)));
         }
 
         /// <summary>Main thread: turns queued reports into payloads and starts sending them.</summary>
@@ -122,6 +126,9 @@ namespace LumaLens
         {
             if (owner != runner || config == null) return;
             string platform = BugReportPayload.PlatformWire(Application.platform);
+            bool canCaptureScreen = !(Application.isBatchMode && Application.isEditor)
+                && SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null;
+            bool hasLogFile = !string.IsNullOrEmpty(Application.consoleLogPath);
             while (pendingQueue.TryDequeue(out var pending))
             {
                 if (platform == null)
@@ -143,7 +150,8 @@ namespace LumaLens
                     CoordSpace = pending.CoordSpace,
                     EnvSnapshot = EnvSnapshot.Capture(averageFps),
                 };
-                owner.StartCoroutine(LumaLensClient.Send(config, payload));
+                var attachments = Attachments.Decide(config, pending.WantsAttachments, canCaptureScreen, hasLogFile);
+                owner.StartCoroutine(LumaLensClient.Send(config, payload, attachments));
             }
         }
 
@@ -160,9 +168,12 @@ namespace LumaLens
             public readonly Source Source;
             public readonly Vector3? Position;
             public readonly CoordSpace CoordSpace;
+            public readonly bool WantsAttachments;
 
-            public PendingReport(string title, string description, Severity severity, Source source, Vector3? position, CoordSpace coordSpace)
+            public PendingReport(string title, string description, Severity severity, Source source, Vector3? position,
+                CoordSpace coordSpace, bool wantsAttachments)
             {
+                WantsAttachments = wantsAttachments;
                 Title = title;
                 Description = description;
                 Severity = severity;

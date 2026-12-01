@@ -29,6 +29,15 @@ namespace LumaLens
         [Tooltip("Upper limit of reports one client sends per minute. Extra reports are dropped.")]
         [Min(1)] public int maxReportsPerMinute = 10;
 
+        [Tooltip("Upload a screenshot with manual reports and exceptions. Plain errors and asserts never get one.")]
+        public bool attachScreenshot = true;
+
+        [Tooltip("Upload the last 100 KB of Player.log (Editor.log in the Editor) with manual reports and exceptions. Not available on WebGL.")]
+        public bool attachLog = true;
+
+        [Tooltip("Screenshots larger than this on their long side are scaled down before upload.")]
+        [Min(256)] public int screenshotMaxSize = 1920;
+
         [Tooltip("Log a line to the Console for every report sent.")]
         public bool verboseLogging = true;
 

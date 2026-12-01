@@ -15,7 +15,8 @@ namespace LumaLens.E2E
         public const string ManualTitle = "E2E manual report";
         public const string ErrorMessage = "E2E auto error";
         public const string ExceptionMessage = "E2E auto exception";
-        private const float SendWaitSeconds = 12f;
+        // Long enough for POST /bugs plus the screenshot and log uploads.
+        private const float SendWaitSeconds = 25f;
 
         public static IEnumerator Run(string apiUrl, string apiKey, string buildVersion)
         {
@@ -28,6 +29,8 @@ namespace LumaLens.E2E
             config.sendFromEditor = true;
             config.maxReportsPerMinute = 20;
             config.verboseLogging = true;
+            config.attachScreenshot = true;
+            config.attachLog = true;
             BugReporter.Initialize(config);
             if (!BugReporter.IsReady) throw new InvalidOperationException("BugReporter did not initialize");
 

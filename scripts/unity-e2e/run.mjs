@@ -3,8 +3,11 @@
 // 1. Makes a throwaway Unity project in the OS temp folder that uses ../../unity-client from disk.
 // 2. Editor run: a PlayMode test sends a manual report, a Debug.LogError and an exception (runContext "editor").
 // 3. Build run: builds a Windows player and runs it headless; it sends the same three (runContext "build").
-// 4. GET /projects/<id>/bugs?buildVersion=<run id> and checks all six arrived with the right fields,
-//    then prints the envSnapshot differences between the editor and build reports.
+// 4. GET /projects/<id>/bugs?buildVersion=<run id> and checks all six arrived with the right fields
+//    (including the screenshotKey / logKey attachments on manual reports and exceptions), then prints
+//    the envSnapshot differences between the editor and build reports.
+//
+// The Lambda needs BUCKET_NAME set, or the attachment checks fail (reports still arrive).
 //
 // Before step 2 it creates a project "Unity E2E <run id>" with the admin key and gives Unity that
 // project's key as LUMALENS_KEY, so the E2E C# code is the same as a game's. The project and its
@@ -195,6 +198,16 @@ async function verify() {
       check(b.engine === 'unity' && b.platform === 'windows' && typeof b.envSnapshot === 'object' && b.projectId === projectId,
         `"${b.title.slice(0, 40)}": engine unity, platform windows, envSnapshot present, in the run's project (id ${b.id})`);
     }
+
+    // Attachments: manual reports and exceptions only. The batch-mode editor run skips the screenshot.
+    const wantShot = ctx === 'build';
+    for (const [label, b] of [['manual report', manual], ['exception', exception]]) {
+      if (!b) continue;
+      check(b.logKey === `logs/${projectId}/${b.id}.txt`, `${label}: logKey logs/<project>/<id>.txt`);
+      check(wantShot ? b.screenshotKey === `screenshots/${projectId}/${b.id}.png` : b.screenshotKey === undefined,
+        `${label}: ${wantShot ? 'screenshotKey screenshots/<project>/<id>.png' : 'no screenshotKey (batch-mode editor)'}`);
+    }
+    if (error) check(error.logKey === undefined && error.screenshotKey === undefined, 'Debug.LogError: no attachments');
   }
 
   const editorEnv = byCtx.editor?.envSnapshot, buildEnv = byCtx.build?.envSnapshot;
