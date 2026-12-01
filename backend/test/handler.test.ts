@@ -5,6 +5,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  ScanCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -187,6 +188,9 @@ describe('project key auth', () => {
     ['GET', '/uploads'],
     ['GET', '/projects'],
     ['POST', '/projects'],
+    ['GET', `/projects/${PROJECT_ID}`],
+    ['PUT', `/projects/${PROJECT_ID}`],
+    ['POST', `/projects/${PROJECT_ID}/key`],
     ['GET', `/projects/${PROJECT_ID}/bugs`],
     ['GET', '/nope'],
   ])('403 forbidden on %s %s, without touching the reports table', async (method, path) => {
@@ -343,6 +347,166 @@ describe('POST /bugs', () => {
 describe('GET /bugs (removed)', () => {
   it('404 for the admin key', async () => {
     const res = await handler(event('GET', '/bugs'));
+    expect(res.statusCode).toBe(404);
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+});
+
+describe('POST /projects', () => {
+  it('201 with the project (no keyHash) and the full key, storing only its hash', async () => {
+    ddbMock.on(PutCommand).resolves({});
+    const res = await handler(event('POST', '/projects', { body: { name: ' Moon Rover ', engine: 'unity' } }));
+    expect(res.statusCode).toBe(201);
+    const { project: created, projectKey } = parse(res.body);
+    expect(created).toMatchObject({ name: 'Moon Rover', engine: 'unity', reportCount: 0 });
+    expect(created.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(created.createdAt).toBe(created.updatedAt);
+    expect(created).not.toHaveProperty('keyHash');
+    expect(created).not.toHaveProperty('lastReportAt');
+    expect(projectKey).toMatch(new RegExp(`^llk_${created.id}\\.[A-Za-z0-9_-]{43}$`));
+    expect(created.keyHint).toBe(projectKey.slice(-4));
+
+    const put = ddbMock.commandCalls(PutCommand)[0]!.args[0].input;
+    expect(put.TableName).toBe(PROJECTS);
+    expect(put.ConditionExpression).toBe('attribute_not_exists(id)');
+    expect(put.Item!.keyHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(put.Item)).not.toContain(projectKey.split('.')[1]);
+  });
+
+  it('the returned key works as a project key', async () => {
+    ddbMock.on(PutCommand).resolves({});
+    const res = await handler(event('POST', '/projects', { body: { name: 'Moon Rover', engine: 'unity' } }));
+    const { projectKey } = parse(res.body);
+    const stored = ddbMock.commandCalls(PutCommand)[0]!.args[0].input.Item;
+
+    ddbMock.on(GetCommand, { TableName: PROJECTS }).resolves({ Item: stored });
+    const bug = await handler(event('POST', '/bugs', { projectKey, body: validCreate }));
+    expect(bug.statusCode).toBe(201);
+    expect(parse(bug.body).projectId).toBe(stored!.id);
+  });
+
+  it.each([
+    ['bad engine', { name: 'x', engine: 'cryengine' }],
+    ['client-sent keyHash', { name: 'x', engine: 'unity', keyHash: 'abc' }],
+  ])('400 validation_failed on %s', async (_label, body) => {
+    const res = await handler(event('POST', '/projects', { body }));
+    expect(res.statusCode).toBe(400);
+    expect(parse(res.body).error).toBe('validation_failed');
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+});
+
+describe('GET /projects', () => {
+  it('200 with most recent report first, projects without reports last, no keyHash', async () => {
+    const p = (id: string, createdAt: string, lastReportAt?: string) =>
+      ({ ...project, id, createdAt, ...(lastReportAt ? { lastReportAt } : {}) });
+    ddbMock
+      .on(ScanCommand)
+      .resolvesOnce({
+        Items: [p('quiet-old', '2026-01-01T00:00:00.000Z'), p('busy', '2026-01-01T00:00:00.000Z', '2026-03-01T00:00:00.000Z')],
+        LastEvaluatedKey: { id: 'busy' },
+      })
+      .resolvesOnce({
+        Items: [p('quiet-new', '2026-02-01T00:00:00.000Z'), p('older', '2026-01-01T00:00:00.000Z', '2026-02-15T00:00:00.000Z')],
+      });
+
+    const res = await handler(event('GET', '/projects'));
+    expect(res.statusCode).toBe(200);
+    const body = parse(res.body);
+    expect(body.count).toBe(4);
+    expect(body.items.map((i: { id: string }) => i.id)).toEqual(['busy', 'older', 'quiet-new', 'quiet-old']);
+    expect(body.items.every((i: object) => !('keyHash' in i))).toBe(true);
+
+    const scans = ddbMock.commandCalls(ScanCommand);
+    expect(scans[0]!.args[0].input.TableName).toBe(PROJECTS);
+    expect(scans[1]!.args[0].input.ExclusiveStartKey).toEqual({ id: 'busy' });
+  });
+});
+
+describe('GET /projects/{id}', () => {
+  it('200 without keyHash', async () => {
+    const res = await handler(event('GET', `/projects/${PROJECT_ID}`));
+    expect(res.statusCode).toBe(200);
+    const body = parse(res.body);
+    expect(body).toMatchObject({ id: PROJECT_ID, name: 'Moon Rover', keyHint });
+    expect(body).not.toHaveProperty('keyHash');
+  });
+
+  it('404 when missing', async () => {
+    ddbMock.on(GetCommand, { TableName: PROJECTS }).resolves({});
+    const res = await handler(event('GET', `/projects/${PROJECT_ID}`));
+    expect(res.statusCode).toBe(404);
+  });
+});
+
+describe('PUT /projects/{id}', () => {
+  it('200 with the updated project, without keyHash', async () => {
+    ddbMock.on(UpdateCommand).resolves({ Attributes: { ...project, name: 'Sun Rover' } });
+    const res = await handler(event('PUT', `/projects/${PROJECT_ID}`, { body: { name: 'Sun Rover' } }));
+    expect(res.statusCode).toBe(200);
+    expect(parse(res.body)).toMatchObject({ id: PROJECT_ID, name: 'Sun Rover' });
+    expect(parse(res.body)).not.toHaveProperty('keyHash');
+
+    const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+    expect(input).toMatchObject({
+      TableName: PROJECTS,
+      Key: { id: PROJECT_ID },
+      UpdateExpression: 'SET #name = :name, #updatedAt = :updatedAt',
+      ConditionExpression: 'attribute_exists(id)',
+      ReturnValues: 'ALL_NEW',
+    });
+  });
+
+  it('404 when missing', async () => {
+    ddbMock.on(UpdateCommand).rejects(conditionalFailed());
+    const res = await handler(event('PUT', `/projects/${PROJECT_ID}`, { body: { description: 'x' } }));
+    expect(res.statusCode).toBe(404);
+  });
+
+  it.each([
+    ['engine', { engine: 'godot' }],
+    ['reportCount', { reportCount: 0 }],
+    ['empty body', {}],
+  ])('400 validation_failed on %s', async (_label, body) => {
+    const res = await handler(event('PUT', `/projects/${PROJECT_ID}`, { body }));
+    expect(res.statusCode).toBe(400);
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+});
+
+describe('POST /projects/{id}/key', () => {
+  it('201 with a new key; the stored hash changes so the old key stops working', async () => {
+    ddbMock.on(UpdateCommand).resolves({ Attributes: { ...project } });
+    const res = await handler(event('POST', `/projects/${PROJECT_ID}/key`));
+    expect(res.statusCode).toBe(201);
+    const { projectKey } = parse(res.body);
+    expect(Object.keys(parse(res.body))).toEqual(['projectKey']);
+    expect(projectKey).toMatch(new RegExp(`^llk_${PROJECT_ID}\\.`));
+    expect(projectKey).not.toBe(PROJECT_KEY);
+
+    const input = ddbMock.commandCalls(UpdateCommand)[0]!.args[0].input;
+    expect(input.TableName).toBe(PROJECTS);
+    expect(input.ConditionExpression).toBe('attribute_exists(id)');
+    const newHash = input.ExpressionAttributeValues![':keyHash'];
+    expect(newHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(newHash).not.toBe(keyHash);
+    expect(input.ExpressionAttributeValues![':keyHint']).toBe(projectKey.slice(-4));
+
+    // With the new hash stored, the old key is rejected and the new one accepted.
+    ddbMock.on(GetCommand, { TableName: PROJECTS }).resolves({ Item: { ...project, keyHash: newHash } });
+    ddbMock.on(PutCommand).resolves({});
+    expect((await handler(asProject('POST', '/bugs', { body: validCreate }))).statusCode).toBe(401);
+    expect((await handler(event('POST', '/bugs', { projectKey, body: validCreate }))).statusCode).toBe(201);
+  });
+
+  it('404 when the project is missing', async () => {
+    ddbMock.on(UpdateCommand).rejects(conditionalFailed());
+    const res = await handler(event('POST', `/projects/${PROJECT_ID}/key`));
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('404 on GET (the key is never readable)', async () => {
+    const res = await handler(event('GET', `/projects/${PROJECT_ID}/key`));
     expect(res.statusCode).toBe(404);
     expect(ddbMock.calls()).toHaveLength(0);
   });

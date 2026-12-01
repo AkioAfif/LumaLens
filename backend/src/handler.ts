@@ -8,11 +8,12 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  ScanCommand,
   UpdateCommand,
   type QueryCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import type { ZodType } from 'zod';
-import { authenticate, projectKeyMayCall, type Caller } from './auth.js';
+import { authenticate, generateProjectKey, projectKeyMayCall, type Caller } from './auth.js';
 import {
   badRequest,
   created,
@@ -29,6 +30,8 @@ import {
   BugReportCreate,
   BugReportUpdate,
   ProjectBugsQuery,
+  ProjectCreate,
+  ProjectUpdate,
   UploadRequest,
   type ProjectRecord,
   type UploadKind,
@@ -254,6 +257,102 @@ async function deleteBug(id: string): Promise<HttpResponse> {
   }
 }
 
+// ---- Projects ------------------------------------------------------------
+
+/** A project as the API returns it: everything except keyHash. */
+function publicProject(record: Record<string, unknown>): Omit<ProjectRecord, 'keyHash'> {
+  const { keyHash: _keyHash, ...rest } = record as unknown as ProjectRecord;
+  return rest;
+}
+
+/** POST /projects. The full key is in this response only; the table keeps its hash. */
+async function createProject(input: ProjectCreate): Promise<HttpResponse> {
+  const now = new Date().toISOString();
+  const id = randomUUID();
+  const { key, keyHash, keyHint } = generateProjectKey(id);
+  const record: ProjectRecord = {
+    ...input,
+    id,
+    keyHash,
+    keyHint,
+    reportCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await ddb.send(new PutCommand({
+    TableName: projectsTableName(),
+    Item: record,
+    ConditionExpression: 'attribute_not_exists(id)',
+  }));
+  return created({ project: publicProject(record as unknown as Record<string, unknown>), projectKey: key });
+}
+
+/**
+ * GET /projects: projects with the most recent report first; projects that never got a report
+ * come after them, newest created first.
+ */
+async function listProjects(): Promise<HttpResponse> {
+  const items: Record<string, unknown>[] = [];
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const page = await ddb.send(new ScanCommand({ TableName: projectsTableName(), ExclusiveStartKey: startKey }));
+    items.push(...(page.Items ?? []));
+    startKey = page.LastEvaluatedKey;
+  } while (startKey);
+
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  items.sort((a, b) =>
+    str(b.lastReportAt).localeCompare(str(a.lastReportAt)) || str(b.createdAt).localeCompare(str(a.createdAt)));
+  const projects = items.map(publicProject);
+  return ok({ items: projects, count: projects.length });
+}
+
+async function getProject(id: string): Promise<HttpResponse> {
+  const res = await ddb.send(new GetCommand({ TableName: projectsTableName(), Key: { id } }));
+  return res.Item ? ok(publicProject(res.Item)) : notFound();
+}
+
+/** Sets fields on an existing project and returns it, or 404 if it doesn't exist. */
+async function setProjectFields(id: string, fields: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  const names: Record<string, string> = {};
+  const values: Record<string, unknown> = {};
+  const sets = Object.entries({ ...fields, updatedAt: new Date().toISOString() }).map(([key, value]) => {
+    names[`#${key}`] = key;
+    values[`:${key}`] = value;
+    return `#${key} = :${key}`;
+  });
+  try {
+    const res = await ddb.send(new UpdateCommand({
+      TableName: projectsTableName(),
+      Key: { id },
+      UpdateExpression: `SET ${sets.join(', ')}`,
+      ConditionExpression: 'attribute_exists(id)',
+      ExpressionAttributeNames: names,
+      ExpressionAttributeValues: values,
+      ReturnValues: 'ALL_NEW',
+    }));
+    return res.Attributes ?? null;
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) return null;
+    throw err;
+  }
+}
+
+async function updateProject(id: string, changes: ProjectUpdate): Promise<HttpResponse> {
+  const updated = await setProjectFields(id, changes);
+  return updated ? ok(publicProject(updated)) : notFound();
+}
+
+/**
+ * POST /projects/{id}/key. Replaces the stored hash, so the old key fails on its next request
+ * (auth reads the project with a consistent read).
+ */
+async function rotateProjectKey(id: string): Promise<HttpResponse> {
+  const { key, keyHash, keyHint } = generateProjectKey(id);
+  const updated = await setProjectFields(id, { keyHash, keyHint });
+  return updated ? created({ projectKey: key }) : notFound();
+}
+
 // ---- Uploads -------------------------------------------------------------
 
 /** S3 key of a bug's screenshot or log: `<prefix><projectId>/<bugId><ext>`. */
@@ -333,6 +432,26 @@ async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse>
 
   if (path === '/uploads') {
     if (method === 'POST') return createUpload(validate(UploadRequest, parseBody(event)), caller);
+    return notFound();
+  }
+
+  if (path === '/projects') {
+    if (method === 'POST') return createProject(validate(ProjectCreate, parseBody(event)));
+    if (method === 'GET') return listProjects();
+    return notFound();
+  }
+
+  const projectOne = /^\/projects\/([^/]+)$/.exec(path);
+  if (projectOne?.[1]) {
+    const id = decodeURIComponent(projectOne[1]);
+    if (method === 'GET') return getProject(id);
+    if (method === 'PUT') return updateProject(id, validate(ProjectUpdate, parseBody(event)));
+    return notFound();
+  }
+
+  const projectKey = /^\/projects\/([^/]+)\/key$/.exec(path);
+  if (projectKey?.[1]) {
+    if (method === 'POST') return rotateProjectKey(decodeURIComponent(projectKey[1]));
     return notFound();
   }
 
