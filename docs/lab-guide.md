@@ -245,10 +245,10 @@ Expected: the wait returns without error, all four public-access flags are `true
 4. Bucket → **Permissions** → **Cross-origin resource sharing (CORS)** → Edit, paste:
 
    ```json
-   [{ "AllowedMethods": ["PUT"], "AllowedOrigins": ["*"], "AllowedHeaders": ["Content-Type"], "MaxAgeSeconds": 3000 }]
+   [{ "AllowedMethods": ["PUT", "GET"], "AllowedOrigins": ["*"], "AllowedHeaders": ["Content-Type"], "MaxAgeSeconds": 3000 }]
    ```
 
-   (CORS only matters for a browser build; the Windows build works without it.)
+   (CORS only matters in a browser: `PUT` for a WebGL build's uploads, `GET` for the dashboard's log viewer. The Windows build works without it.)
 5. Note in the report that the bucket was made in the console because CloudFormation couldn't.
 
 If even the console says you can't create buckets, stop here and report it: the upload feature can't be demoed in this sandbox.
@@ -339,6 +339,23 @@ Expected: `RESULT: all checks passed`. The transcript is saved to `docs/evidence
 
 ---
 
+## Step 8 — Dashboard (your PC, ~5 min)
+
+Shows the projects and reports from the steps above in a browser. It needs the Function URL with CORS (Step 3) and the bucket's `GET` CORS rule (Step 5, already in the template).
+
+```powershell
+npm --prefix dashboard ci
+npm run dashboard
+```
+
+Open `http://localhost:5173`, then enter the Function URL and your admin key. Open the `Unity E2E …` project from Step 6. A build report shows its screenshot and `Player.log`, and **Compare with the editor report** shows the two runs' environment side by side, with the differences highlighted.
+
+- 📸 The project's bug list.
+- 📸 A build report with its screenshot and log.
+- 📸 The compare view of an editor and a build report.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -364,6 +381,8 @@ Expected: `RESULT: all checks passed`. The transcript is saved to `docs/evidence
 | Browser console: `Request header field x-lumalens-key is not allowed` | `AllowHeaders` is missing that header. Re-run the Step 3 CORS command |
 | Browser console: `The 'Access-Control-Allow-Origin' header contains multiple values` | CORS headers are added twice. Don't add CORS headers in the Lambda as well as on the Function URL |
 | WebGL screenshot `PUT` to S3 blocked by CORS | The bucket's CORS rule is missing (Step 5) or doesn't list the game's origin |
+| Dashboard: screenshot shows but the log says "Could not read the log from S3" | The bucket's CORS rule doesn't allow `GET`. Update the `lumalens-bucket` stack with the current `infra/s3-bucket.yaml` |
+| Dashboard: "The admin key was rejected" | Same as `401` with the admin key above. A project key never works in the dashboard |
 
 ---
 
@@ -390,3 +409,4 @@ Expected: `RESULT: all checks passed`. The transcript is saved to `docs/evidence
 - [ ] Lambda Function URL configuration showing the CORS settings
 - [ ] `npm run test:cors` terminal output
 - [ ] WebGL load failure: browser + DevTools Network, and the report in the project (optional)
+- [ ] Dashboard: bug list, a build report with screenshot and log, and the compare view
