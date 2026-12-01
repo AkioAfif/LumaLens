@@ -25,8 +25,10 @@ Add `#feat/unity-client` (or a tag) to the end to pin a branch. While developing
 2. In it: **Create → LumaLens → Config**, and keep the name **`LumaLensConfig`**.
 3. Fill in:
    - **Api Url**: the Function URL from the lab session, without a trailing `/`.
-   - **Api Key**: the same value as `LUMALENS_KEY` on the Lambda.
-4. Press Play. The Console shows `[LumaLens] Sent "..." (201)` for every report.
+   - **Api Key**: this game's **project key** (`llk_…`). Create a project with the admin key (`POST /projects`, see [the lab guide, Step 4.4](../docs/lab-guide.md)) and paste the `projectKey` it returns. It's shown only once; if you lose it, rotate it with `POST /projects/<id>/key`. Never put the admin key here.
+4. Press Play. The Console shows `[LumaLens] Sent "..." (201)` for every report. Every report lands in that project; read them with `GET /projects/<id>/bugs` and the admin key.
+
+A `401` in the Console means the key is wrong, was rotated, or its project was deleted.
 
 The config loads before the first scene, so errors thrown in the first `Awake` are captured too. Nothing else needs to be in the scene.
 
@@ -50,13 +52,13 @@ BugReporter.Report("Buildings not see-through", Severity.High, "Roof stays opaqu
 ## How auto capture behaves
 
 - Each distinct message + stack trace is sent **once per session**, so an error in `Update()` does not send 60 reports a second.
-- Exceptions are sent as severity `high`, errors and asserts as `medium`. Change it later with `PUT /bugs/{id}`.
+- Exceptions are sent as severity `high`, errors and asserts as `medium`. Change it later with `PUT /bugs/{id}` and the admin key.
 - The client's own messages start with `[LumaLens]` and are never captured. Failed sends are logged as **warnings** for the same reason.
 - Reports are built on the main thread, so errors from worker threads are captured too.
 
 ## Limits
 
-- **The API key ships inside the build** and can be extracted. It filters casual spam; it is not a secret. Per-project keys or a JWT authorizer are the production path (see the design brief).
+- **The project key ships inside the build** and can be extracted. It is write-only for its own project: whoever extracts it can send reports to that project, but can't read any reports or touch other projects. If a key leaks, rotate it (`POST /projects/<id>/key`) and ship the new one; other projects are unaffected. Per-user login is future work (see the design brief).
 - **WebGL builds** call the API from the browser, so the Function URL needs CORS for the itch.io origin first (Week 14).
 - iOS and other platforms the API has no value for are skipped with a warning.
 - Not yet: screenshots and Player.log tail upload. The backend side exists (`POST /uploads` presigns an S3 PUT, then `PUT /bugs/{id}` stores `screenshotKey` / `logKey`); the client does not call it yet. No offline retry queue either.
