@@ -9,7 +9,9 @@
     "test:crud": "node scripts/test-crud.mjs",
     "test:unity-e2e": "node scripts/unity-e2e/run.mjs",
     "test:webgl": "node --test webgl-snippet/test/",
-    "test:cors": "node scripts/test-cors.mjs"
+    "test:cors": "node scripts/test-cors.mjs",
+    "dashboard": "npm --prefix dashboard run dev",
+    "dashboard:build": "npm --prefix dashboard run build"
   },
   "devDependencies": {
     "@redocly/cli": "^2.83.0"

@@ -306,6 +306,42 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+  /downloads:
+    post:
+      tags: [uploads]
+      operationId: createDownload
+      summary: Get a presigned S3 GET URL for a bug's screenshot or log (admin)
+      description: |
+        Returns a presigned GetObject URL, valid for `expiresIn` seconds, for the screenshot or log
+        stored on the bug (`screenshotKey` / `logKey`). The key always comes from the bug, never
+        from the request. 404 if the bug doesn't exist or has no file of that kind attached.
+        Used by the dashboard to show screenshots and logs; game builds can't read, so a
+        project key gets 403.
+      security:
+        - AdminKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadRequest'
+      responses:
+        '200':
+          description: Presigned download URL created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadTicket'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
   /bugs/{id}:
     parameters:
       - name: id
@@ -635,6 +671,25 @@ components:
         expiresIn:
           type: integer
           description: Seconds until uploadUrl expires
+          example: 300
+    DownloadTicket:
+      type: object
+      required: [downloadUrl, key, contentType, expiresIn]
+      properties:
+        downloadUrl:
+          type: string
+          format: uri
+          description: Presigned S3 GetObject URL. Only `host` is signed, so it works as an `<img src>` or a plain GET
+        key:
+          type: string
+          description: The S3 key stored on the bug
+          example: screenshots/99999999-8888-4777-8666-555555555555/11111111-2222-4333-8444-555555555555.png
+        contentType:
+          type: string
+          enum: [image/png, text/plain]
+        expiresIn:
+          type: integer
+          description: Seconds until downloadUrl expires
           example: 300
     BugReport:
       type: object

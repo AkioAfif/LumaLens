@@ -47,8 +47,10 @@ Resources:
           # Week 14: narrow AllowedOrigins from "*" to the itch.io origin(s) the WebGL build is
           # served from (itch.io embeds HTML5 games from its own CDN domain; check the real
           # Origin header in the browser before narrowing).
+          # GET: the dashboard reads logs with fetch() from presigned URLs (POST /downloads).
+          # Screenshots in an <img> would not need CORS, but the log text does.
           - Id: presigned-put
-            AllowedMethods: [PUT]
+            AllowedMethods: [PUT, GET]
             AllowedOrigins: ["*"]
             AllowedHeaders: [Content-Type]
             MaxAge: 3000

@@ -135,10 +135,11 @@ npm run test:crud      # CRUD cycle against the deployed API (see Deploy, step 4
 npm run test:unity-e2e # Unity client editor + build reports against the deployed API (docs/lab-guide.md, step 6)
 npm run test:cors      # CORS as a browser sees it, Function URL and S3 (docs/lab-guide.md, step 7)
 npm run test:webgl     # WebGL loader snippet unit tests (node --test, offline)
+npm run dashboard      # web dashboard at http://localhost:5173 (dashboard/README.md); run npm --prefix dashboard ci first
 npm run deploy         # upload function.zip to lumalens-api (see Deploy, step 6)
 ```
 
-Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy, CRUD, CORS and Unity end-to-end tests), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (WebGL template that reports "game won't load" before Unity starts, Week 14, see [its README](webgl-snippet/README.md)).
+Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy, CRUD, CORS and Unity end-to-end tests), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (WebGL template that reports "game won't load" before Unity starts, Week 14, see [its README](webgl-snippet/README.md)) and `dashboard/` (web dashboard for projects, bugs, screenshots, logs and editor vs build comparison, see [its README](dashboard/README.md)).
 
 ## Deploy (AWS Academy sandbox)
 
