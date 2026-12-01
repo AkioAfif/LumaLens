@@ -474,6 +474,56 @@ describe('PUT /projects/{id}', () => {
   });
 });
 
+describe('DELETE /projects/{id}', () => {
+  it('204 when the project has no bugs', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(DeleteCommand).resolves({});
+    const res = await handler(event('DELETE', `/projects/${PROJECT_ID}`));
+    expect(res.statusCode).toBe(204);
+    expect(res.body).toBe('');
+
+    const query = ddbMock.commandCalls(QueryCommand)[0]!.args[0].input;
+    expect(query).toMatchObject({
+      TableName: REPORTS,
+      IndexName: 'byProject',
+      KeyConditionExpression: '#projectId = :projectId',
+      ExpressionAttributeValues: { ':projectId': PROJECT_ID },
+      Limit: 1,
+    });
+    const del = ddbMock.commandCalls(DeleteCommand)[0]!.args[0].input;
+    expect(del).toMatchObject({ TableName: PROJECTS, Key: { id: PROJECT_ID }, ConditionExpression: 'attribute_exists(id)' });
+  });
+
+  it('409 project_not_empty when it still has bugs, without deleting', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [{ id: ID }] });
+    const res = await handler(event('DELETE', `/projects/${PROJECT_ID}`));
+    expect(res.statusCode).toBe(409);
+    expect(parse(res.body)).toEqual({ error: 'project_not_empty' });
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
+  });
+
+  it('404 when missing, without checking bugs', async () => {
+    ddbMock.on(GetCommand, { TableName: PROJECTS }).resolves({});
+    const res = await handler(event('DELETE', `/projects/${PROJECT_ID}`));
+    expect(res.statusCode).toBe(404);
+    expect(ddbMock.commandCalls(QueryCommand)).toHaveLength(0);
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
+  });
+
+  it('404 when it is deleted between the check and the delete', async () => {
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+    ddbMock.on(DeleteCommand).rejects(conditionalFailed());
+    const res = await handler(event('DELETE', `/projects/${PROJECT_ID}`));
+    expect(res.statusCode).toBe(404);
+  });
+
+  it('403 for a project key, even on its own project', async () => {
+    const res = await handler(asProject('DELETE', `/projects/${PROJECT_ID}`));
+    expect(res.statusCode).toBe(403);
+    expect(ddbMock.commandCalls(DeleteCommand)).toHaveLength(0);
+  });
+});
+
 describe('POST /projects/{id}/key', () => {
   it('201 with a new key; the stored hash changes so the old key stops working', async () => {
     ddbMock.on(UpdateCommand).resolves({ Attributes: { ...project } });

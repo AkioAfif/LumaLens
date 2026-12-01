@@ -16,6 +16,7 @@ import type { ZodType } from 'zod';
 import { authenticate, generateProjectKey, projectKeyMayCall, type Caller } from './auth.js';
 import {
   badRequest,
+  conflict,
   created,
   forbidden,
   internalError,
@@ -353,6 +354,46 @@ async function rotateProjectKey(id: string): Promise<HttpResponse> {
   return updated ? created({ projectKey: key }) : notFound();
 }
 
+/**
+ * DELETE /projects/{id}. No cascade: a project that still has bugs is 409 project_not_empty,
+ * and its bugs have to be deleted first.
+ *
+ * Not airtight: the byProject GSI is eventually consistent, and a report can arrive between the
+ * check and the delete. Such a bug keeps its projectId and is still readable via GET /bugs/{id};
+ * its project's stats update fails (the project is gone) and is logged by createBug.
+ */
+async function deleteProject(id: string): Promise<HttpResponse> {
+  const exists = await ddb.send(new GetCommand({
+    TableName: projectsTableName(),
+    Key: { id },
+    ProjectionExpression: 'id',
+  }));
+  if (!exists.Item) return notFound();
+
+  const bugs = await ddb.send(new QueryCommand({
+    TableName: tableName(),
+    IndexName: PROJECT_INDEX,
+    KeyConditionExpression: '#projectId = :projectId',
+    ExpressionAttributeNames: { '#projectId': 'projectId' },
+    ExpressionAttributeValues: { ':projectId': id },
+    ProjectionExpression: 'id',
+    Limit: 1,
+  }));
+  if ((bugs.Items?.length ?? 0) > 0) return conflict('project_not_empty');
+
+  try {
+    await ddb.send(new DeleteCommand({
+      TableName: projectsTableName(),
+      Key: { id },
+      ConditionExpression: 'attribute_exists(id)',
+    }));
+    return noContent();
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) return notFound();
+    throw err;
+  }
+}
+
 // ---- Uploads -------------------------------------------------------------
 
 /** S3 key of a bug's screenshot or log: `<prefix><projectId>/<bugId><ext>`. */
@@ -446,6 +487,7 @@ async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse>
     const id = decodeURIComponent(projectOne[1]);
     if (method === 'GET') return getProject(id);
     if (method === 'PUT') return updateProject(id, validate(ProjectUpdate, parseBody(event)));
+    if (method === 'DELETE') return deleteProject(id);
     return notFound();
   }
 

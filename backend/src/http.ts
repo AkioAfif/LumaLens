@@ -22,4 +22,5 @@ export const badRequest = (code: string, details?: unknown) => error(400, code, 
 export const unauthorized = () => error(401, 'unauthorized');
 export const forbidden = () => error(403, 'forbidden');
 export const notFound = () => error(404, 'not_found');
+export const conflict = (code: string) => error(409, code);
 export const internalError = () => error(500, 'internal_error');
