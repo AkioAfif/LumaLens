@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <title>{{{ PRODUCT_NAME }}}</title>
+    <!--
+      LumaLens: Unity 6's Minimal WebGL template plus the LumaLens loader snippet, which reports
+      "the game won't load" before Unity starts. The three LumaLens blocks are marked below.
+      LUMALENS_API_URL and LUMALENS_PROJECT_KEY are set in Player Settings > Resolution and
+      Presentation, under this template. Leave them empty to turn reporting off.
+    -->
+    <!-- LumaLens 1/3: load and start the snippet first, so it sees every later failure. -->
+    <script src="TemplateData/lumalens-loader.js"></script>
+    <script>
+      var lumalens = LumaLensLoader.init({
+        apiUrl: "{{{ LUMALENS_API_URL }}}",
+        projectKey: "{{{ LUMALENS_PROJECT_KEY }}}",
+        buildVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+      });
+    </script>
+#if SHOW_DIAGNOSTICS
+    <link rel="stylesheet" href="<<<TemplateData/diagnostics.css>>>">
+    <script src="<<<TemplateData/diagnostics.js>>>"></script>
+#endif
+  </head>
+  <body style="text-align: center; padding: 0; border: 0; margin: 0;">
+    <canvas id="unity-canvas" width="{{{ WIDTH }}}" height="{{{ HEIGHT }}}" tabindex="-1" style="width: {{{ WIDTH }}}px; height: {{{ HEIGHT }}}px; background: {{{ BACKGROUND_FILENAME ? 'url(\'Build/' + BACKGROUND_FILENAME.replace(/'/g, '%27') + '\') center / cover' : BACKGROUND_COLOR }}}"></canvas>
+    <div id="unity-error" style="display: none; padding: 10px; background: #b00020; color: #fff; font-family: sans-serif;"></div>
+#if SHOW_DIAGNOSTICS
+    <div id="unity-footer">
+        <img id="diagnostics-icon" src="TemplateData/webmemd-icon.png">
+    </div>
+#endif
+    <script src="Build/{{{ LOADER_FILENAME }}}"></script>
+    <script>
+      function showError(message) {
+        var box = document.querySelector("#unity-error");
+        box.textContent = String(message).replace(/<[^>]*>/g, "");
+        box.style.display = "block";
+      }
+
+      if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) {
+        // Mobile device style: fill the whole browser client area with the game canvas:
+        var meta = document.createElement('meta');
+        meta.name = 'viewport';
+        meta.content = 'width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes';
+        document.getElementsByTagName('head')[0].appendChild(meta);
+
+        var canvas = document.querySelector("#unity-canvas");
+        canvas.style.width = "100%";
+        canvas.style.height = "100%";
+        canvas.style.position = "fixed";
+
+        document.body.style.textAlign = "left";
+
+#if SHOW_DIAGNOSTICS
+        // position the diagnostics icon in the corner on the canvas
+        let diagnostics_icon = document.getElementById("diagnostics-icon");
+        diagnostics_icon.style.position = "fixed";
+        diagnostics_icon.style.bottom = "10px";
+        diagnostics_icon.style.right = "0px";
+        canvas.after(diagnostics_icon);
+#endif
+      }
+
+      // LumaLens 2/3: if the loader script failed (404, blocked), say so instead of throwing
+      // "createUnityInstance is not defined". The snippet already reported the failed <script>.
+      if (typeof createUnityInstance !== "function") {
+        lumalens.report({ message: "Unity loader script did not load", failingUrl: new URL("Build/{{{ LOADER_FILENAME }}}", location.href).href });
+        showError("The game could not be loaded. Please try again later.");
+      } else {
+        // LumaLens 3/3: watch() reports a rejection, banner() reports Unity's error messages
+        // (for example a wrong Content-Encoding), progress() records how far loading got.
+        lumalens.watch(createUnityInstance(document.querySelector("#unity-canvas"), {
+          arguments: [],
+#if PROGRESSIVE_ASSET_LOADING
+          primaryDataUrls: {{{ JSON.stringify(PRIMARY_DATA_FILES) }}},
+          secondaryDataUrls: {{{ JSON.stringify(SECONDARY_DATA_FILES) }}},
+#else
+          dataUrl: "Build/{{{ DATA_FILENAME }}}",
+#endif
+          frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_WASM
+          codeUrl: "Build/{{{ CODE_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+          symbolsUrl: "Build/{{{ SYMBOLS_FILENAME }}}",
+#endif
+          streamingAssetsUrl: "StreamingAssets",
+          companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+          productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+          productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+          showBanner: lumalens.banner(function (msg, type) {
+            if (type === "error") showError(msg);
+            else console.warn(msg);
+          }),
+          // matchWebGLToCanvasSize: false, // Uncomment this to separately control WebGL canvas render size and DOM element size.
+          // devicePixelRatio: 1, // Uncomment this to override low DPI rendering on high DPI displays.
+        }, lumalens.progress())).then((unityInstance) => {
+#if SHOW_DIAGNOSTICS
+          document.getElementById("diagnostics-icon").onclick = () => {
+              unityDiagnostics.openDiagnosticsDiv(unityInstance.GetMetricsInfo);
+          };
+#endif
+        }).catch((message) => {
+          showError(message);
+        });
+      }
+    </script>
+  </body>
+</html>

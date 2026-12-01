@@ -7,7 +7,9 @@
     "lint:openapi": "redocly lint docs/openapi.yaml",
     "deploy": "node scripts/deploy.mjs",
     "test:crud": "node scripts/test-crud.mjs",
-    "test:unity-e2e": "node scripts/unity-e2e/run.mjs"
+    "test:unity-e2e": "node scripts/unity-e2e/run.mjs",
+    "test:webgl": "node --test webgl-snippet/test/",
+    "test:cors": "node scripts/test-cors.mjs"
   },
   "devDependencies": {
     "@redocly/cli": "^2.83.0"
