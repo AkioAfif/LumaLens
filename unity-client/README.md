@@ -6,6 +6,7 @@ Reference engine client for LumaLens, packaged as a Unity package (`com.lumalens
 - **Automatic capture** (`source: auto`) of `Debug.LogError`, exceptions and failed asserts.
 - **`runContext`** (`editor` / `build`), `platform`, `scene`, `buildVersion` filled in for you.
 - **`envSnapshot`**: Unity version, OS, graphics API, GPU, quality level, render pipeline asset, FPS, target frame rate, vSync, locale, screen size. Compare an editor report with a build report to see what differs.
+- **Attachments**: a screenshot and the tail of `Player.log` on manual reports and exceptions, uploaded to S3 through `POST /uploads`.
 
 Tested with Unity **6000.6.5f1** (URP). Needs Unity 6.
 
@@ -38,6 +39,9 @@ The config loads before the first scene, so errors thrown in the first `Awake` a
 | Auto Capture | on | Errors, exceptions, asserts |
 | Send From Editor | on | Needed for the editor vs build diff |
 | Max Reports Per Minute | 10 | Extra reports are dropped |
+| Attach Screenshot | on | Manual reports and exceptions only |
+| Attach Log | on | Manual reports and exceptions only; not on WebGL |
+| Screenshot Max Size | 1920 | Long side in pixels; larger screens are scaled down |
 | Verbose Logging | on | One Console line per report sent |
 
 ## Manual reports
@@ -56,12 +60,31 @@ BugReporter.Report("Buildings not see-through", Severity.High, "Roof stays opaqu
 - The client's own messages start with `[LumaLens]` and are never captured. Failed sends are logged as **warnings** for the same reason.
 - Reports are built on the main thread, so errors from worker threads are captured too.
 
+## Attachments
+
+Manual reports and exceptions also upload a screenshot and a log tail. Plain `Debug.LogError` calls and failed asserts don't, so a noisy error doesn't upload a screenshot every time.
+
+1. **Screenshot**: taken at the end of the frame the report was raised in, before the report is sent. PNG, scaled down so the long side is at most **Screenshot Max Size** (1920 by default, so a 1080p screen is uploaded as-is).
+2. `POST /bugs` stores the report and returns its `id`.
+3. **Log**: the last 100 KB of `Player.log` (`Editor.log` in the Editor; whatever `Application.consoleLogPath` points to), starting on a whole line. It is read after the report is stored, so it contains the error. The project key is replaced with `***` if it ever appears.
+4. For each file: `POST /uploads` presigns an S3 URL, then the client PUTs the bytes straight to S3 with the returned `Content-Type` (the project key is not sent to S3).
+5. `PUT /bugs/{id}` stores `screenshotKey` (`screenshots/<projectId>/<id>.png`) and `logKey` (`logs/<projectId>/<id>.txt`). These three calls are exactly the ones a write-only project key may make.
+
+The Console shows `[LumaLens] Attached screenshot, log to <id>` when it worked. Any failure (no `BUCKET_NAME` on the Lambda, S3 rejecting the upload, a timeout) is a `[LumaLens]` **warning** and only skips that file: the report itself is already stored.
+
+Skipped automatically:
+- **Screenshot** in a batch-mode Editor (`-batchmode`, as in CI tests) and without a graphics device (`-nographics`).
+- **Log** on WebGL, which has no log file.
+
+**Privacy:** `Player.log` can contain local file paths, the Windows user name and anything the game logs. Turn **Attach Log** off if that matters for your players.
+
 ## Limits
 
 - **The project key ships inside the build** and can be extracted. It is write-only for its own project: whoever extracts it can send reports to that project, but can't read any reports or touch other projects. If a key leaks, rotate it (`POST /projects/<id>/key`) and ship the new one; other projects are unaffected. Per-user login is future work (see the design brief).
 - **WebGL builds** call the API from the browser, so the Function URL needs CORS for the itch.io origin first (Week 14).
 - iOS and other platforms the API has no value for are skipped with a warning.
-- Not yet: screenshots and Player.log tail upload. The backend side exists (`POST /uploads` presigns an S3 PUT, then `PUT /bugs/{id}` stores `screenshotKey` / `logKey`); the client does not call it yet. No offline retry queue either.
+- **WebGL screenshots** call `POST /uploads` from the browser too, so they need the same Function URL CORS. The S3 bucket already allows the PUT.
+- No offline retry queue: a report or upload that fails is not retried.
 
 ## Demo
 
@@ -69,7 +92,7 @@ Package Manager → LumaLens Client → **Samples → Demo → Import**. Add `Lu
 
 ## Tests
 
-EditMode tests cover the JSON body (fields left out when unset, limits, locale-independent numbers), platform mapping and the dedup/rate limit. To run them in a game project, add the package to `testables` in `Packages/manifest.json`:
+EditMode tests cover the JSON body (fields left out when unset, limits, locale-independent numbers), platform mapping, the dedup/rate limit, reading the API responses, the log tail (whole lines, locked file, key redaction), which reports get attachments, and screenshot scaling. The upload itself is covered end to end by `npm run test:unity-e2e`. To run them in a game project, add the package to `testables` in `Packages/manifest.json`:
 
 ```json
 "testables": ["com.lumalens.client"]
