@@ -9,9 +9,11 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { generateProjectKey } from '../src/auth.js';
 import { handler, type HttpApiEvent } from '../src/handler.js';
+import type { ProjectRecord } from '../src/validation.js';
 
-const KEY = 'test-key';
+const ADMIN = 'test-admin-key';
 const ID = '11111111-2222-4333-8444-555555555555';
 const ddbMock = mockClient(DynamoDBDocumentClient);
 
@@ -27,10 +29,22 @@ const validCreate = {
 function event(
   method: string,
   path: string,
-  opts: { body?: unknown; rawBody?: string; base64?: boolean; key?: string | null; query?: Record<string, string> } = {},
+  opts: {
+    body?: unknown;
+    rawBody?: string;
+    base64?: boolean;
+    /** x-lumalens-admin-key; defaults to the valid admin key, null leaves it out. */
+    key?: string | null;
+    /** x-lumalens-key (project key). */
+    projectKey?: string;
+    query?: Record<string, string>;
+  } = {},
 ): HttpApiEvent {
   const headers: Record<string, string> = {};
-  if (opts.key !== null) headers['x-lumalens-key'] = opts.key ?? KEY;
+  // Without an explicit admin key, send the valid one unless the request is a project-key call.
+  const admin = opts.key === undefined ? (opts.projectKey === undefined ? ADMIN : null) : opts.key;
+  if (admin !== null) headers['x-lumalens-admin-key'] = admin;
+  if (opts.projectKey !== undefined) headers['x-lumalens-key'] = opts.projectKey;
   let body = opts.rawBody ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body));
   if (opts.base64 && body !== undefined) body = Buffer.from(body, 'utf8').toString('base64');
   return {
@@ -52,8 +66,10 @@ const BUCKET = 'lumalens-shots-542230';
 
 beforeEach(() => {
   ddbMock.reset();
-  process.env.LUMALENS_KEY = KEY;
+  process.env.LUMALENS_ADMIN_KEY = ADMIN;
+  delete process.env.LUMALENS_KEY;
   process.env.TABLE_NAME = 'LumaLensReports';
+  process.env.PROJECTS_TABLE_NAME = 'LumaLensProjects';
   process.env.BUCKET_NAME = BUCKET;
   // Presigning is done locally (no S3 call), but the signer needs a region and some credentials.
   process.env.AWS_REGION = 'us-east-1';
@@ -67,15 +83,139 @@ afterEach(() => {
 });
 
 describe('auth', () => {
-  it('401 when x-lumalens-key is missing', async () => {
+  it('401 when no key header is sent', async () => {
     const res = await handler(event('GET', '/bugs', { key: null }));
     expect(res.statusCode).toBe(401);
     expect(parse(res.body)).toEqual({ error: 'unauthorized' });
     expect(ddbMock.calls()).toHaveLength(0);
   });
 
-  it('401 when x-lumalens-key is wrong', async () => {
+  it('401 when the admin key is wrong', async () => {
     const res = await handler(event('GET', '/bugs', { key: 'nope' }));
+    expect(res.statusCode).toBe(401);
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+
+  it('401 for any admin key when LUMALENS_ADMIN_KEY is not set (fails closed)', async () => {
+    delete process.env.LUMALENS_ADMIN_KEY;
+    const res = await handler(event('GET', `/bugs/${ID}`, { key: '' }));
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('the old LUMALENS_KEY no longer grants access', async () => {
+    process.env.LUMALENS_KEY = 'legacy';
+    const res = await handler(event('GET', `/bugs/${ID}`, { key: null, projectKey: 'legacy' }));
+    expect(res.statusCode).toBe(401);
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+});
+
+describe('project key auth', () => {
+  const PROJECT_ID = '99999999-8888-4777-8666-555555555555';
+  const { key: PROJECT_KEY, keyHash, keyHint } = generateProjectKey(PROJECT_ID);
+  const project: ProjectRecord = {
+    id: PROJECT_ID,
+    name: 'Moon Rover',
+    engine: 'unity',
+    keyHash,
+    keyHint,
+    reportCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const withProject = () =>
+    ddbMock.on(GetCommand, { TableName: 'LumaLensProjects' }).resolves({ Item: project });
+
+  it('key format is llk_<projectId>.<43 base64url chars> with a 4-char hint', () => {
+    expect(PROJECT_KEY).toMatch(new RegExp(`^llk_${PROJECT_ID}\\.[A-Za-z0-9_-]{43}$`));
+    expect(keyHint).toBe(PROJECT_KEY.slice(-4));
+    expect(keyHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(PROJECT_KEY).not.toContain(keyHash);
+  });
+
+  it('201 on POST /bugs, loading the project with a consistent read', async () => {
+    withProject();
+    ddbMock.on(PutCommand).resolves({});
+    const res = await handler(event('POST', '/bugs', { projectKey: PROJECT_KEY, body: validCreate }));
+    expect(res.statusCode).toBe(201);
+    const get = ddbMock.commandCalls(GetCommand)[0]!.args[0].input;
+    expect(get).toMatchObject({ TableName: 'LumaLensProjects', Key: { id: PROJECT_ID }, ConsistentRead: true });
+  });
+
+  it('401 without a DynamoDB call when the key is not in project-key format', async () => {
+    for (const bad of ['nope', `llk_${PROJECT_ID}`, `llk_not-a-uuid.${'a'.repeat(43)}`, `${PROJECT_KEY}x`]) {
+      const res = await handler(event('POST', '/bugs', { projectKey: bad, body: validCreate }));
+      expect(res.statusCode).toBe(401);
+    }
+    expect(ddbMock.calls()).toHaveLength(0);
+  });
+
+  it('401 when the project does not exist (e.g. deleted)', async () => {
+    ddbMock.on(GetCommand, { TableName: 'LumaLensProjects' }).resolves({});
+    const res = await handler(event('POST', '/bugs', { projectKey: PROJECT_KEY, body: validCreate }));
+    expect(res.statusCode).toBe(401);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
+  it('401 when the secret does not match (e.g. the key was rotated)', async () => {
+    const rotated = generateProjectKey(PROJECT_ID);
+    ddbMock.on(GetCommand, { TableName: 'LumaLensProjects' }).resolves({ Item: { ...project, keyHash: rotated.keyHash } });
+    const res = await handler(event('POST', '/bugs', { projectKey: PROJECT_KEY, body: validCreate }));
+    expect(res.statusCode).toBe(401);
+    expect(ddbMock.commandCalls(PutCommand)).toHaveLength(0);
+  });
+
+  it("401 when another project's secret is put behind this project's id", async () => {
+    const other = generateProjectKey('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    withProject();
+    const forged = `llk_${PROJECT_ID}.${other.key.split('.')[1]}`;
+    const res = await handler(event('POST', '/bugs', { projectKey: forged, body: validCreate }));
+    expect(res.statusCode).toBe(401);
+  });
+
+  it.each([
+    ['GET', '/bugs'],
+    ['GET', `/bugs/${ID}`],
+    ['DELETE', `/bugs/${ID}`],
+    ['GET', '/uploads'],
+    ['GET', '/projects'],
+    ['POST', '/projects'],
+    ['GET', '/nope'],
+  ])('403 forbidden on %s %s, without touching the reports table', async (method, path) => {
+    withProject();
+    const res = await handler(event(method, path, { projectKey: PROJECT_KEY }));
+    expect(res.statusCode).toBe(403);
+    expect(parse(res.body)).toEqual({ error: 'forbidden' });
+    expect(ddbMock.calls()).toHaveLength(1); // only the project lookup
+  });
+
+  it('PUT /bugs/{id} may set screenshotKey and logKey', async () => {
+    withProject();
+    ddbMock.on(UpdateCommand).resolves({ Attributes: { id: ID, logKey: `logs/${ID}.txt` } });
+    const res = await handler(event('PUT', `/bugs/${ID}`, { projectKey: PROJECT_KEY, body: { logKey: `logs/${ID}.txt` } }));
+    expect(res.statusCode).toBe(200);
+  });
+
+  it.each([
+    ['status', { status: 'fixed' }],
+    ['severity', { severity: 'crash' }],
+    ['description', { description: 'x' }],
+  ])('PUT /bugs/{id} with %s is 400 for a project key', async (_label, body) => {
+    withProject();
+    const res = await handler(event('PUT', `/bugs/${ID}`, { projectKey: PROJECT_KEY, body }));
+    expect(res.statusCode).toBe(400);
+    expect(ddbMock.commandCalls(UpdateCommand)).toHaveLength(0);
+  });
+
+  it('admin key wins when both headers are sent', async () => {
+    ddbMock.on(GetCommand, { TableName: 'LumaLensReports' }).resolves({ Item: { id: ID } });
+    const res = await handler(event('GET', `/bugs/${ID}`, { key: ADMIN, projectKey: 'garbage' }));
+    expect(res.statusCode).toBe(200);
+  });
+
+  it('a wrong admin key is 401 even next to a valid project key', async () => {
+    withProject();
+    const res = await handler(event('POST', '/bugs', { key: 'nope', projectKey: PROJECT_KEY, body: validCreate }));
     expect(res.statusCode).toBe(401);
     expect(ddbMock.calls()).toHaveLength(0);
   });
@@ -251,7 +391,7 @@ describe('PUT /bugs/{id}', () => {
 });
 
 describe('POST /uploads', () => {
-  it('401 without x-lumalens-key', async () => {
+  it('401 without any key', async () => {
     const res = await handler(event('POST', '/uploads', { key: null, body: { bugId: ID, kind: 'screenshot' } }));
     expect(res.statusCode).toBe(401);
     expect(ddbMock.calls()).toHaveLength(0);

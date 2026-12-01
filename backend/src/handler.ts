@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -12,9 +12,11 @@ import {
   type ScanCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import type { ZodType } from 'zod';
+import { authenticate, projectKeyMayCall, type Caller } from './auth.js';
 import {
   badRequest,
   created,
+  forbidden,
   internalError,
   noContent,
   notFound,
@@ -23,10 +25,12 @@ import {
   type HttpResponse,
 } from './http.js';
 import {
+  BugAttachmentUpdate,
   BugReportCreate,
   BugReportUpdate,
   ListQuery,
   UploadRequest,
+  type ProjectRecord,
   type UploadKind,
 } from './validation.js';
 
@@ -64,6 +68,24 @@ const tableName = (): string => {
   return name;
 };
 
+const projectsTableName = (): string => {
+  const name = process.env.PROJECTS_TABLE_NAME;
+  if (!name) throw new Error('PROJECTS_TABLE_NAME env var is not set');
+  return name;
+};
+
+/**
+ * Project row for key checks. Strongly consistent so a rotated key stops working at once.
+ */
+async function loadProject(id: string): Promise<ProjectRecord | undefined> {
+  const res = await ddb.send(new GetCommand({
+    TableName: projectsTableName(),
+    Key: { id },
+    ConsistentRead: true,
+  }));
+  return res.Item as ProjectRecord | undefined;
+}
+
 class InvalidJson extends Error {}
 
 class ValidationFailed extends Error {
@@ -76,19 +98,6 @@ function validate<T>(schema: ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success) throw new ValidationFailed(result.error.issues);
   return result.data;
-}
-
-/**
- * Constant-time API key check. Both sides are hashed first so the compared
- * buffers always have equal length (timingSafeEqual requires it) and the key
- * length is not leaked. Fails closed if LUMALENS_KEY is not configured.
- */
-function isAuthorized(event: HttpApiEvent): boolean {
-  const expected = process.env.LUMALENS_KEY;
-  const provided = event.headers?.['x-lumalens-key'];
-  if (!expected || !provided) return false;
-  const digest = (v: string) => createHash('sha256').update(v, 'utf8').digest();
-  return timingSafeEqual(digest(provided), digest(expected));
 }
 
 function parseBody(event: HttpApiEvent): unknown {
@@ -242,9 +251,12 @@ async function createUpload({ bugId, kind }: UploadRequest): Promise<HttpRespons
 
 // ---- Router --------------------------------------------------------------
 
-async function route(event: HttpApiEvent): Promise<HttpResponse> {
+async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse> {
   const method = (event.requestContext?.http?.method ?? 'GET').toUpperCase();
   const path = routePath(event);
+
+  // A project key is write-only: any route outside its short list is 403, before parsing.
+  if (caller.kind === 'project' && !projectKeyMayCall(method, path)) return forbidden();
 
   if (path === '/bugs') {
     if (method === 'POST') return createBug(validate(BugReportCreate, parseBody(event)));
@@ -264,7 +276,10 @@ async function route(event: HttpApiEvent): Promise<HttpResponse> {
   if (match?.[1]) {
     const id = decodeURIComponent(match[1]);
     if (method === 'GET') return getBug(id);
-    if (method === 'PUT') return updateBug(id, validate(BugReportUpdate, parseBody(event)));
+    if (method === 'PUT') {
+      const schema = caller.kind === 'admin' ? BugReportUpdate : BugAttachmentUpdate;
+      return updateBug(id, validate<BugReportUpdate>(schema, parseBody(event)));
+    }
     if (method === 'DELETE') return deleteBug(id);
   }
   return notFound();
@@ -272,8 +287,9 @@ async function route(event: HttpApiEvent): Promise<HttpResponse> {
 
 export async function handler(event: HttpApiEvent): Promise<HttpResponse> {
   try {
-    if (!isAuthorized(event)) return unauthorized();
-    return await route(event);
+    const caller = await authenticate(event.headers, loadProject);
+    if (!caller) return unauthorized();
+    return await route(event, caller);
   } catch (err) {
     if (err instanceof InvalidJson) return badRequest('invalid_json');
     if (err instanceof ValidationFailed) return badRequest('validation_failed', err.issues);

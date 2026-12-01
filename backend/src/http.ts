@@ -20,5 +20,6 @@ export function error(statusCode: number, code: string, details?: unknown): Http
 
 export const badRequest = (code: string, details?: unknown) => error(400, code, details);
 export const unauthorized = () => error(401, 'unauthorized');
+export const forbidden = () => error(403, 'forbidden');
 export const notFound = () => error(404, 'not_found');
 export const internalError = () => error(500, 'internal_error');
