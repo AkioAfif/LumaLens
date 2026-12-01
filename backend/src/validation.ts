@@ -79,13 +79,6 @@ export const UploadRequest = z.strictObject({
 });
 export type UploadRequest = z.infer<typeof UploadRequest>;
 
-/** GET /bugs query string filters. */
-export const ListQuery = z.object({
-  status: Status.optional(),
-  buildVersion: buildVersion.optional(),
-});
-export type ListQuery = z.infer<typeof ListQuery>;
-
 /** GET /projects/{id}/bugs query string filters. */
 export const ProjectBugsQuery = z.object({
   status: Status.optional(),
