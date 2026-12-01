@@ -74,10 +74,11 @@
 <h2>4. Scope</h2>
 <table>
   <tr><th style="width:18%">When</th><th>Feature</th></tr>
-  <tr><td><strong>Week 12 (this)</strong></td><td>BugReport CRUD, API key check and validation, provisioned and tested on AWS.</td></tr>
-  <tr><td>Week 13+</td><td>Unity client: auto exception capture, editor↔build diff, Player.log tail + screenshots to S3 (presigned).</td></tr>
-  <tr><td>Week 14+</td><td>WebGL loader-error snippet (reports “game won’t load” before Unity starts); CORS for browser clients.</td></tr>
-  <tr><td>Out of scope</td><td>Crash dump symbolication, user accounts, team permissions, a project management board.</td></tr>
+  <tr><td>Week 12 ✓</td><td>BugReport CRUD, API key check and validation, provisioned and tested on AWS.</td></tr>
+  <tr><td>Week 13 ✓</td><td>Unity client: auto exception capture, editor↔build diff, Player.log tail + screenshots to S3 (presigned). Projects with write-only per-project keys and an admin key.</td></tr>
+  <tr><td>Week 14 ✓</td><td>WebGL loader-error snippet (reports “game won’t load” before Unity starts); CORS for browser clients.</td></tr>
+  <tr><td>Future work</td><td>Server-side rate limit per project; delete a bug’s S3 files with it; pagination; retention (TTL); dashboard; API Gateway + WAF once allowed; per-user login (Cognito). Details and priority: <code>docs/architecture.md</code>, “Future work”.</td></tr>
+  <tr><td>Out of scope</td><td>Crash dump symbolication, team permissions, a project management board.</td></tr>
 </table>
 
 <div class="page-break"></div>

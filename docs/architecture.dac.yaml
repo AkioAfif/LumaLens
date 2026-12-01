@@ -1,7 +1,8 @@
 # Source for docs/architecture.png (AWS Diagram-as-Code: https://github.com/awslabs/diagram-as-code)
 # Regenerate: awsdac docs/architecture.dac.yaml -o docs/architecture.png
-# Solid links exist today; dashed links are planned (Unity client, WebGL snippet).
-# The test script's direct PUT to S3 is left out here to keep the PNG readable (see the mermaid diagram).
+# State after Week 14: the Unity client and the WebGL loader snippet both exist, and there are two tables.
+# Left to right: clients -> Function URL + Lambda -> storage, so arrows enter icons from the side, clear of the labels.
+# The clients' direct PUT to S3 (presigned URL) is left out here to keep the PNG readable (see the mermaid diagram).
 # Deployed in the AWS Academy sandbox, which blocks API Gateway: clients reach the Lambda through its Function URL.
 Diagram:
   DefinitionFiles:
@@ -10,31 +11,30 @@ Diagram:
   Resources:
     Canvas:
       Type: AWS::Diagram::Canvas
-      Direction: vertical
+      Direction: horizontal
       Children:
         - Clients
         - AWSCloud
     Clients:
-      Type: AWS::Diagram::HorizontalStack
+      Type: AWS::Diagram::VerticalStack
       Children:
-        - TestClient
+        - AdminClient
         - WebGLClient
         - UnityClient
-    TestClient:
+    AdminClient:
       Type: AWS::Diagram::Resource
       Preset: User
-      Title: "curl / test-crud script"
+      Title: "Developer: curl / scripts (admin key)"
     WebGLClient:
       Type: AWS::Diagram::Resource
       Preset: User
-      Title: "WebGL loader (planned)"
+      Title: "WebGL loader snippet (project key)"
     UnityClient:
       Type: AWS::Diagram::Resource
       Preset: User
-      Title: "Unity client (planned)"
+      Title: "Unity client, editor + builds (project key)"
     AWSCloud:
       Type: AWS::Diagram::Cloud
-      Direction: vertical
       Preset: AWSCloudNoLogo
       Title: "AWS Academy sandbox - no custom VPC"
       Children:
@@ -42,76 +42,79 @@ Diagram:
     Region:
       Type: AWS::Region
       Title: "us-east-1"
-      Direction: vertical
+      Direction: horizontal
       Children:
         - Lambda
         - Backends
     Lambda:
       Type: AWS::Lambda::Function
-      Title: "Lambda lumalens-api + Function URL"
+      Title: "lumalens-api (Function URL, CORS)"
     Backends:
-      Type: AWS::Diagram::HorizontalStack
+      Type: AWS::Diagram::VerticalStack
       Children:
-        - Table
+        - ProjectsTable
+        - ReportsTable
         - Logs
         - Bucket
-    Table:
+    ProjectsTable:
       Type: AWS::DynamoDB::Table
-      Title: "DynamoDB LumaLensReports"
+      Title: "LumaLensProjects"
+    ReportsTable:
+      Type: AWS::DynamoDB::Table
+      Title: "LumaLensReports + GSI byProject"
     Logs:
       Type: AWS::Logs::LogGroup
       Title: "CloudWatch Logs"
     Bucket:
       Type: AWS::S3::Bucket
-      Title: "S3 lumalens-shots-542230"
+      Title: "lumalens-shots-542230"
   Links:
-    - Source: TestClient
-      SourcePosition: S
+    - Source: AdminClient
+      SourcePosition: E
+      Target: Lambda
+      TargetPosition: WNW
+      Type: orthogonal
+      TargetArrowHead:
+        Type: Open
+    - Source: WebGLClient
+      SourcePosition: E
       Target: Lambda
       TargetPosition: W
       Type: orthogonal
       TargetArrowHead:
         Type: Open
-    - Source: WebGLClient
-      SourcePosition: S
-      Target: Lambda
-      TargetPosition: N
-      LineStyle: dashed
-      TargetArrowHead:
-        Type: Open
-    - Source: UnityClient
-      SourcePosition: S
-      Target: Lambda
-      TargetPosition: E
-      Type: orthogonal
-      LineStyle: dashed
-      TargetArrowHead:
-        Type: Open
     - Source: UnityClient
       SourcePosition: E
-      Target: Bucket
-      TargetPosition: E
-      Type: orthogonal
-      LineStyle: dashed
-      TargetArrowHead:
-        Type: Open
-    - Source: Lambda
-      SourcePosition: W
-      Target: Table
-      TargetPosition: N
+      Target: Lambda
+      TargetPosition: WSW
       Type: orthogonal
       TargetArrowHead:
         Type: Open
     - Source: Lambda
-      SourcePosition: S
+      SourcePosition: ENE
+      Target: ProjectsTable
+      TargetPosition: W
+      Type: orthogonal
+      TargetArrowHead:
+        Type: Open
+    - Source: Lambda
+      SourcePosition: E
+      Target: ReportsTable
+      TargetPosition: W
+      Type: orthogonal
+      TargetArrowHead:
+        Type: Open
+    - Source: Lambda
+      SourcePosition: E
       Target: Logs
-      TargetPosition: N
+      TargetPosition: W
+      Type: orthogonal
       TargetArrowHead:
         Type: Open
     - Source: Lambda
-      SourcePosition: E
+      SourcePosition: ESE
       Target: Bucket
-      TargetPosition: N
+      TargetPosition: W
       Type: orthogonal
       TargetArrowHead:
         Type: Open
