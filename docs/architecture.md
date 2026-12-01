@@ -60,7 +60,7 @@ The sandbox user also can't call `dynamodb:CreateTable`. CloudFormation running 
 - **Private:** Block Public Access on (all four settings), ACLs disabled (bucket owner enforced). The only way in from outside is a presigned URL.
 - **Encryption:** default SSE-S3 (AES256).
 - **Lifecycle:** objects under `logs/` expire after 30 days; incomplete multipart uploads are aborted after 1 day. Screenshots are kept.
-- **CORS:** `PUT` with `Content-Type` from any origin, so a browser (WebGL) build can upload. Week 14 narrows the origin to itch.io. The Week 13 demo is a native Windows build, which doesn't need CORS.
+- **CORS:** `PUT` with `Content-Type` from any origin, so a browser (WebGL) build can upload. For a release, narrow `AllowedOrigins` to the origin the game is served from (the same list as the Function URL's CORS, see Network). Native builds don't need CORS.
 - Presigned URLs are signed with the Lambda's LabRole session credentials, so a URL also stops working when that session expires, even within its 300 s.
 
 ## IAM
@@ -103,4 +103,4 @@ It would also need the standard CloudWatch Logs write permissions (`AWSLambdaBas
 - **No custom VPC, on purpose.** The Lambda runs in the AWS-managed network. Putting it in a VPC would mean paying for a NAT Gateway (or adding VPC endpoints) to reach DynamoDB and S3, and this project gains nothing from that.
 - **TLS** terminates at the Function URL endpoint. Clients only ever talk HTTPS.
 - **Throttling:** a Function URL has no stage throttling. In the sandbox the limits are the API key, the 10 s Lambda timeout and the account's concurrency limit. With API Gateway (intended), the `$default` stage is throttled to 10 requests/s with a burst of 20.
-- **CORS** is configured on the S3 bucket only (see above). The Function URL has none yet; it will be needed once the WebGL loader snippet calls the API from a browser.
+- **CORS** is configured on the Function URL itself (`--cors`, lab guide Step 3): origins `*` for the course, methods `GET/POST/PUT/DELETE`, headers `content-type`, `x-lumalens-key` and `x-lumalens-admin-key`. The Function URL answers the browser's preflight `OPTIONS` without invoking the Lambda, so the key check never sees it, and the Lambda adds no CORS headers of its own (twice would break CORS). Browsers use it from a WebGL build (the in-game client), the loader snippet in `webgl-snippet/`, and later the dashboard. The S3 bucket has its own CORS rule for the presigned `PUT` (see above). `npm run test:cors` checks both. With API Gateway (intended), the same settings go on the HTTP API's built-in CORS.
