@@ -63,6 +63,15 @@ namespace LumaLens.Tests
             Assert.IsFalse(a.Any);
         }
 
+        [Test]
+        public void AllZeroPixelsAreBlank()
+        {
+            Assert.IsTrue(ScreenshotCapture.IsBlank(new Color32[4]));
+            var pixels = new Color32[4];
+            pixels[3] = new Color32(0, 0, 0, 255); // opaque black is a real (dark) picture
+            Assert.IsFalse(ScreenshotCapture.IsBlank(pixels));
+        }
+
         [TestCase(3840, 2160, 1920, 1920, 1080)]
         [TestCase(1920, 1080, 1920, 1920, 1080)]
         [TestCase(1280, 720, 1920, 1280, 720)]

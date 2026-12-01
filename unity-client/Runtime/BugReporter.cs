@@ -106,6 +106,8 @@ namespace LumaLens
         {
             if (type != LogType.Error && type != LogType.Exception && type != LogType.Assert) return;
             if (condition != null && condition.StartsWith(LogPrefix, StringComparison.Ordinal)) return;
+            // Unity's own error for a failed screenshot (retried by ScreenshotCapture), not a game bug.
+            if (ScreenshotCapture.IsCapturing) return;
             var currentThrottle = throttle;
             if (currentThrottle == null) return;
             if (!currentThrottle.TryAcquire(type + "|" + condition + "|" + stackTrace)) return;
