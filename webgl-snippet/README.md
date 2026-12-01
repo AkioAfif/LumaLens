@@ -5,8 +5,8 @@ When a WebGL build doesn't load, Unity never starts, so the in-game client ([`un
 | Failure | How it's caught | `envSnapshot.failure` |
 |---|---|---|
 | Brotli/gzip build served without the right `Content-Encoding` header | Unity's error message (`showBanner`) | `compression` |
-| `.data`, `.wasm` or `.framework.js` missing (404) or blocked | Unity's error message or the rejected `createUnityInstance` promise; the file URL is taken from the message | `missing-file` |
-| The loader script itself missing (404) | The `<script>` element's `error` event | `missing-file`, then `loader-missing` is deduplicated into it |
+| `.data`, `.wasm` or `.framework.js` missing (404), blocked or failing | The snippet watches `fetch` (Unity 6 downloads these files with it) and notes any non-2xx response or network error on a `Build/` file, with its URL and HTTP status. Unity's own message for this is unhelpful, e.g. `Unknown data format (id="not found")` | `missing-file` |
+| The loader script itself missing (404) | The `<script>` element's `error` event | `missing-file` (the template's own `loader-missing` check is merged into it) |
 | Browser without WebGL, out of memory while loading | Unity's error message | `webgl-unsupported`, `out-of-memory` |
 | Any other error while loading | `createUnityInstance` rejecting, `window` `error` / `unhandledrejection` | `error` |
 | Unity not started after 120 s | Timer (`stallSeconds`, `0` turns it off) | `stalled` |
@@ -17,9 +17,12 @@ Each report is `POST /bugs` with the project key:
 
 Once Unity has started, the snippet goes quiet and the in-game client takes over.
 
+**One broken build, one report.** A single cause usually raises several errors within milliseconds. For example, a still-compressed `framework.js` throws `SyntaxError: Invalid or unexpected token` twice before Unity explains why. So the snippet collects errors for 1.5 s and sends **one** report, led by the most specific error, in this order: compression, loader missing, missing file, no WebGL, out of memory, stalled, other. The rest are listed under *"Also seen while loading"* in the description. If the player closes the tab first, the report is sent on `pagehide`.
+
 The snippet can never break the game:
 - Every step is wrapped in try/catch, and nothing waits for the network.
-- Each failure is reported once, with at most 3 reports per page load.
+- The `fetch` watcher returns the page's own promise unchanged. The snippet's own reports use the original `fetch`, so the watcher never sees them.
+- The snippet sends at most 3 reports per page load.
 - If the API is down or CORS isn't set up, a `[LumaLens]` warning goes to the browser console and the page carries on.
 
 ## Needs
@@ -51,7 +54,16 @@ To use the snippet with your own template instead, copy `TemplateData/lumalens-l
 | `missing-file` | Rename `Build/<name>.wasm` (or `.data`) and reload |
 | `loader-missing` | Rename `Build/<name>.loader.js` and reload |
 
-Each time, DevTools → Network shows an `OPTIONS` request and a `POST` to `/bugs` (201). Read the report with `GET /projects/<id>/bugs` and the admin key.
+Each time, DevTools → Network shows an `OPTIONS` request and a `POST` to `/bugs` (201), and the console says `[LumaLens] Reported load failure (201).` Read the report with `GET /projects/<id>/bugs` and the admin key.
+
+**Tested for real** on 1 Dec 2026: a Unity 6000.6.5f1 Brotli build made with this template, loaded in headless Edge 158 from `http://localhost` against the sandbox API.
+
+| Case | Reports | What arrived |
+|---|---|---|
+| `.br` served without `Content-Encoding` | 1 | `compression`, Unity's "Unable to parse Build/build.framework.js.br!" message, with the two SyntaxErrors listed under it |
+| Correctly served build | 0 | Unity started, nothing sent |
+| `Build/build.data.br` missing | 1 | `missing-file`, "HTTP 404 Not Found for …/Build/build.data.br" |
+| `Build/build.loader.js` missing | 1 | `missing-file`, the loader's URL |
 
 Add your local origin to the Function URL's CORS `AllowOrigins` if you've narrowed it from `"*"`.
 
@@ -64,6 +76,8 @@ npm run test:webgl
 `node --test` with no dependencies. The tests cover:
 - the payload against the API schema and limits,
 - classifying each failure, including Unity's real Brotli message,
+- one report per broken build: the error sequences seen in the real browser runs, replayed,
+- the `fetch` watcher, against a fake window,
 - deduplication and the per-page limit,
 - that the page's own banner and `.catch` still run,
 - that a failing `fetch` never escapes.

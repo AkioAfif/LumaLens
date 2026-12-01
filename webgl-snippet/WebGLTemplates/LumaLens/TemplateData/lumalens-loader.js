@@ -26,6 +26,7 @@
   var BUILD_VERSION_MAX = 32;
   var MAX_REPORTS_PER_PAGE = 3;
   var DEFAULT_STALL_SECONDS = 120;
+  var DEFAULT_BATCH_MS = 1500;
 
   /** Cuts s to max characters, ending with an ellipsis when it was longer. */
   function clip(s, max) {
@@ -56,7 +57,7 @@
    */
   function classify(message, failingUrl) {
     var m = String(message || '');
-    if (/Content-Encoding|Unable to parse .*\.(br|gz|unityweb)\b|decompressionFallback/i.test(m)) {
+    if (/Content-Encoding|Unable to parse .*\.(br|gz|unityweb)\b|decompressionFallback|still (brotli|gzip)-compressed/i.test(m)) {
       return { kind: 'compression', title: 'WebGL build served without the right Content-Encoding' };
     }
     if (/createUnityInstance is not defined|Unity loader script did not load/i.test(m)) {
@@ -167,6 +168,24 @@
     return 'kind:' + classify(plainText(messageOf(failure.message)), null).kind + ':' + plainText(messageOf(failure.message));
   }
 
+  // Most specific first: the kind that explains the others leads the report.
+  var KIND_PRIORITY = ['compression', 'loader-missing', 'missing-file', 'webgl-unsupported', 'out-of-memory', 'stalled', 'error'];
+
+  /** The failure in a batch whose kind explains the most; the earliest one on a tie. */
+  function mostSpecific(batch) {
+    var best = batch[0];
+    var bestRank = KIND_PRIORITY.length;
+    batch.forEach(function (f) {
+      var rank = KIND_PRIORITY.indexOf(classify(plainText(messageOf(f.message)), f.failingUrl).kind);
+      if (rank === -1) rank = KIND_PRIORITY.length - 1;
+      if (rank < bestRank) {
+        best = f;
+        bestRank = rank;
+      }
+    });
+    return best;
+  }
+
   /** True when config has what's needed to send, ignoring unreplaced Unity template tags. */
   function isUsable(config) {
     function ok(v) {
@@ -184,7 +203,14 @@
     var send = deps.send;
     var getEnv = deps.env || function () { return {}; };
     var log = deps.log || function () {};
+    // One broken build usually raises several errors within milliseconds (a still-compressed
+    // framework.js throws a SyntaxError before Unity explains why), so errors are collected for
+    // a short window and sent as one report, led by the most specific one.
+    var schedule = deps.schedule || function (fn, ms) { setTimeout(fn, ms); };
+    var batchMs = typeof deps.batchMs === 'number' ? deps.batchMs : DEFAULT_BATCH_MS;
     var seen = {};
+    var pending = [];
+    var isFlushScheduled = false;
     var sentCount = 0;
     var started = false;
     var lastProgress = 0;
@@ -193,6 +219,7 @@
 
     if (!usable) log(LOG_PREFIX + ' apiUrl or projectKey not set; load failures will not be reported.');
 
+    /** Queues one failure; it's sent with the others of its batch. Returns true if queued. */
     function report(failure) {
       try {
         if (started || !usable || !send) return false;
@@ -205,10 +232,36 @@
         var key = dedupeKey(failure);
         if (seen[key]) return false;
         seen[key] = true;
-        if (sentCount >= MAX_REPORTS_PER_PAGE) return false;
+        pending.push(failure);
+        if (!isFlushScheduled) {
+          isFlushScheduled = true;
+          schedule(flush, batchMs);
+        }
+        return true;
+      } catch (e) {
+        log(LOG_PREFIX + ' Load failure not reported: ' + messageOf(e));
+        return false;
+      }
+    }
+
+    /** Sends the pending batch as one report. Returns true if a request was sent. */
+    function flush() {
+      isFlushScheduled = false;
+      if (pending.length === 0) return false;
+      var batch = pending;
+      pending = [];
+      if (started || sentCount >= MAX_REPORTS_PER_PAGE) return false;
+      try {
+        var lead = mostSpecific(batch);
+        var others = batch.filter(function (f) { return f !== lead; });
+        if (others.length > 0) {
+          lead.stack = [lead.stack, 'Also seen while loading:'].concat(others.map(function (f) {
+            return '- ' + plainText(messageOf(f.message));
+          })).filter(Boolean).join('\n');
+        }
         sentCount += 1;
 
-        var body = JSON.stringify(buildPayload(failure, config, getEnv()));
+        var body = JSON.stringify(buildPayload(lead, config, getEnv()));
         var url = String(config.apiUrl).trim().replace(/\/+$/, '') + '/bugs';
         var result = send(url, {
           method: 'POST',
@@ -232,8 +285,11 @@
     }
 
     return {
-      /** Reports one failure now. Returns true if a request was sent. */
+      /** Queues one failure for the next report. Returns true if it was queued. */
       report: report,
+
+      /** Sends what's queued now (on pagehide, and in tests). Returns true if a request was sent. */
+      flush: flush,
 
       /** Unity's showBanner callback: reports errors, then passes every message on to `next` if given. */
       banner: function (next) {
@@ -287,11 +343,47 @@
     };
   }
 
+  /** True for the files Unity's loader downloads: Build/<name>.data/.wasm/.framework.js/.symbols.json (+ .br/.gz/.unityweb). */
+  function isBuildFile(url) {
+    return /\/Build\/[^?#]+\.(?:data|wasm|js|symbols\.json)(?:\.br|\.gz|\.unityweb)?(?:[?#]|$)/.test(String(url || ''));
+  }
+
+  /**
+   * Unity 6 downloads the build files with fetch, and a 404 there only reaches the page as an
+   * unhelpful message (for example 'Unknown data format (id="not found")'). This wrapper notes a
+   * failed or non-2xx download of a build file, and otherwise hands back fetch's own promise.
+   */
+  function watchFetch(w, reporter) {
+    var original = w.fetch;
+    if (typeof original !== 'function') return;
+    w.fetch = function (input) {
+      var promise = original.apply(this, arguments);
+      try {
+        var url = typeof input === 'string' ? input : (input && input.url);
+        promise.then(function (res) {
+          var finalUrl = (res && res.url) || url;
+          if (res && !res.ok && isBuildFile(finalUrl)) {
+            reporter.report({ message: 'HTTP ' + res.status + ' ' + (res.statusText || '') + ' for ' + finalUrl, failingUrl: finalUrl });
+          }
+        }, function (err) {
+          if (isBuildFile(url)) reporter.report({ message: 'Download failed for ' + url + ': ' + messageOf(err), failingUrl: url });
+        });
+      } catch (e) { /* never get in the way of the page's own fetch */ }
+      return promise;
+    };
+  }
+
   /** Browser entry point: creates the reporter and hooks window errors. Never throws. */
   function init(config) {
-    var w = typeof window !== 'undefined' ? window : null;
+    return install(typeof window !== 'undefined' ? window : null, config);
+  }
+
+  /** init() against a given window object (the real one, or a fake in tests). */
+  function install(w, config) {
+    // Keep the page's original fetch for our own reports, so watchFetch never sees them.
+    var originalFetch = w && typeof w.fetch === 'function' ? w.fetch : null;
     var reporter = createReporter(config || {}, {
-      send: w && typeof w.fetch === 'function' ? function (url, opts) { return w.fetch(url, opts); } : null,
+      send: originalFetch ? function (url, opts) { return originalFetch.call(w, url, opts); } : null,
       env: function () {
         return {
           navigator: w && w.navigator,
@@ -308,6 +400,8 @@
     if (!w) return reporter;
 
     try {
+      if (isUsable(config)) watchFetch(w, reporter);
+
       // Capture phase: a failed <script> fires 'error' on the element, which doesn't bubble to
       // window.onerror. Only scripts count: a broken image or stylesheet doesn't stop the game loading.
       w.addEventListener('error', function (event) {
@@ -322,6 +416,10 @@
           reporter.report({ message: event.message, stack: event.error && event.error.stack, phase: 'script' });
         }
       }, true);
+      // The player gave up and closed the tab: send what's queued now (keepalive lets it finish).
+      w.addEventListener('pagehide', function () {
+        reporter.flush();
+      });
       w.addEventListener('unhandledrejection', function (event) {
         var reason = event && event.reason;
         reporter.report({ message: messageOf(reason), stack: reason && reason.stack });
@@ -353,6 +451,9 @@
       findBuildUrl: findBuildUrl,
       envSnapshot: envSnapshot,
       isUsable: isUsable,
+      isBuildFile: isBuildFile,
+      install: install,
+      mostSpecific: mostSpecific,
       plainText: plainText,
       MAX_REPORTS_PER_PAGE: MAX_REPORTS_PER_PAGE,
     },
