@@ -150,6 +150,14 @@ Everything goes in **us-east-1**, in the Cloud Foundations course → Modules �
 - Everything is serverless and on-demand (no NAT Gateway), so the budget only pays for actual requests.
 - Run the AWS CLI from **CloudShell** in the console (it already has the sandbox credentials). The built-in terminal on the sandbox page has none.
 
+**One-command redeploy from your PC** (every new session): put the session's AWS CLI credentials (Details → Show → AWS CLI) into `%USERPROFILE%\.aws\credentials`, then run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\sandbox-deploy.ps1 -CopyUrl
+```
+
+It creates the tables, bucket, Lambda (with your unchanged admin key from `%USERPROFILE%\lumalens-admin-key.txt`) and the Function URL with CORS. It then checks them and prints the new API URL. It's safe to re-run. Details: [lab guide, Quick redeploy](docs/lab-guide.md#quick-redeploy-every-new-session-5-min). The manual steps below are what it does.
+
 ### 0. Before the session
 
 ```powershell

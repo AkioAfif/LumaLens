@@ -12,6 +12,29 @@ Screenshots marked **📸** go in `docs/evidence/`. Each one should show the reg
 
 > ⚠️ The sandbox **deletes every resource and all data when the session ends** (180-minute timer). Do steps 1–4 and take every screenshot in **one session**.
 
+## Quick redeploy (every new session, ~5 min)
+
+Because the sandbox starts empty each time, `scripts/sandbox-deploy.ps1` does Steps 1, 2, 3 and 5 from your PC in one command, then checks the result and prints the new API URL.
+
+1. **Start Lab**, wait for the green dot, then open **Details → Show → AWS CLI → Show**. Copy the whole `[default]` block into `%USERPROFILE%\.aws\credentials`, replacing the previous session's block. It needs the [AWS CLI](https://aws.amazon.com/cli/) (`winget install Amazon.AWSCLI`) and a `%USERPROFILE%\.aws\config` with `region = us-east-1`.
+2. From the repo root:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\sandbox-deploy.ps1 -CopyUrl
+   ```
+
+3. Paste the printed **API URL** into the dashboard (`npm run dashboard`), the tests (`LUMALENS_API_URL`) or Unity's `LumaLensConfig`.
+
+What changes and what doesn't:
+
+| | Each session |
+|---|---|
+| API URL | **New.** AWS gives every new Function URL a random ID |
+| Admin key | **Same.** It's read from `%USERPROFILE%\lumalens-admin-key.txt` (generated there the first time) and set on the Lambda, never printed |
+| Projects, project keys, reports, screenshots | **Gone.** Create a project again for the game, and take evidence screenshots in the same session as the tests |
+
+The script is safe to re-run in the same session: it updates what exists and skips what's already there, and the URL stays the same. `-SkipBuild` reuses `backend/dist/function.zip`. `-CorsOrigins` narrows the allowed origins (default `*`). The step-by-step guide below is what the script does, and still what to follow for the console screenshots.
+
 ---
 
 ## Step 0 — Before the session (your PC, ~5 min)
