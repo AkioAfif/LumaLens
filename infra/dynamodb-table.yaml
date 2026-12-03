@@ -8,7 +8,7 @@
 #
 # If the stack already exists from an earlier session, use update-stack with the same arguments.
 AWSTemplateFormatVersion: "2010-09-09"
-Description: LumaLens bug reports and projects (partition key id, on-demand)
+Description: LumaLens bug reports, projects and dashboard users (on-demand)
 Resources:
   LumaLensReports:
     Type: AWS::DynamoDB::Table
@@ -47,8 +47,23 @@ Resources:
       KeySchema:
         - AttributeName: id
           KeyType: HASH
+
+  # Dashboard accounts. The email (lowercased) is the key, so it is unique by construction.
+  LumaLensUsers:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: LumaLensUsers
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: email
+          AttributeType: S
+      KeySchema:
+        - AttributeName: email
+          KeyType: HASH
 Outputs:
   TableName:
     Value: !Ref LumaLensReports
   ProjectsTableName:
     Value: !Ref LumaLensProjects
+  UsersTableName:
+    Value: !Ref LumaLensUsers
