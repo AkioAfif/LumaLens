@@ -11,7 +11,8 @@
     "test:webgl": "node --test webgl-snippet/test/",
     "test:cors": "node scripts/test-cors.mjs",
     "dashboard": "npm --prefix dashboard run dev",
-    "dashboard:build": "npm --prefix dashboard run build"
+    "dashboard:build": "npm --prefix dashboard run build",
+    "test:recovery": "node scripts/test-recovery.mjs"
   },
   "devDependencies": {
     "@redocly/cli": "^2.83.0"
