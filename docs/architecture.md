@@ -10,6 +10,7 @@ flowchart LR
         ADMIN["Developer: curl / scripts<br/>(admin key)"]
         UNITY["Unity client<br/>editor + builds"]
         WEBGL["WebGL loader snippet<br/>(in the page, before Unity)"]
+        DASH["Web dashboard<br/>(browser, admin key)"]
     end
 
     subgraph AWS["AWS us-east-1"]
@@ -25,6 +26,7 @@ flowchart LR
     ADMIN -->|HTTPS + x-lumalens-admin-key| URL
     UNITY -->|HTTPS + x-lumalens-key| URL
     WEBGL -->|HTTPS + x-lumalens-key| URL
+    DASH -->|HTTPS + x-lumalens-admin-key| URL
     URL -->|invoke| LAMBDA
     CFN -->|creates, as LabRole| REPORTS
     CFN -->|creates, as LabRole| PROJECTS
@@ -32,15 +34,16 @@ flowchart LR
     LAMBDA -->|Put/Get/Query/Update/DeleteItem| REPORTS
     LAMBDA -->|Put/Get/Scan/Update/DeleteItem| PROJECTS
     LAMBDA -->|console.log / console.error| CW
-    LAMBDA -->|presign PutObject URL<br/>(POST /uploads)| S3
+    LAMBDA -->|presign PutObject URL (POST /uploads)<br/>presign GetObject URL (POST /downloads)| S3
     UNITY -->|PUT screenshot / log<br/>to presigned URL| S3
+    DASH -->|GET screenshot / log<br/>from presigned URL| S3
 ```
 
-Every line exists today. Week 12 delivered the API, Week 13 the S3 uploads, projects and the Unity client, and Week 14 CORS and the WebGL loader snippet. The presign step is a local signing operation in the Lambda, not a call to S3.
+Every line exists today. Week 12 delivered the API, Week 13 the S3 uploads, projects and the Unity client, and Week 14 CORS, the WebGL loader snippet and the web dashboard (with `POST /downloads` for reading files). The presign steps are local signing operations in the Lambda, not calls to S3.
 
 ## Deployed vs intended front door
 
-The intended front door is an **API Gateway HTTP API**: payload format 2.0, the 12 routes below (or one `$default` proxy route), stage throttling of 10 req/s with a burst of 20. The AWS Academy Cloud Foundations sandbox this project is deployed in denies `apigateway:POST`, for the sandbox user and for LabRole alike, so the deployed system uses a **Lambda Function URL** instead.
+The intended front door is an **API Gateway HTTP API**: payload format 2.0, the 13 routes below (or one `$default` proxy route), stage throttling of 10 req/s with a burst of 20. The AWS Academy Cloud Foundations sandbox this project is deployed in denies `apigateway:POST`, for the sandbox user and for LabRole alike, so the deployed system uses a **Lambda Function URL** instead.
 
 Both deliver the same payload format 2.0 event, and the handler routes on `rawPath` and `requestContext.http.method` (named stages are stripped), so the code is identical behind either. See [Future work](#future-work) for what the switch would add.
 
@@ -65,6 +68,7 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
 | `POST /uploads` | ✓ | ✓, own project's bugs only (else 404) |
 | `PUT /bugs/{id}` | ✓ (status, severity, description, keys) | ✓, only `screenshotKey` / `logKey`, own project only |
 | `GET/DELETE /bugs/{id}` | ✓ | 403 |
+| `POST /downloads` | ✓ (presigned GET for a bug's screenshot or log) | 403 |
 
 ## Request / data flow
 
@@ -83,6 +87,8 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
    - `POST /uploads` `{ bugId, kind }` checks that the bug exists and belongs to the caller's project. It then presigns a PutObject URL, valid for 300 s with `Content-Type` signed, for either `screenshots/<projectId>/<bugId>.png` (`image/png`) or `logs/<projectId>/<bugId>.txt` (`text/plain`). The bucket comes from `BUCKET_NAME`.
    - The client PUTs the file straight to S3; the bytes never pass through the Lambda.
    - The client then stores the key on the report with `PUT /bugs/{id}`. A project key may only store the exact key `POST /uploads` returned for that bug. Only the object keys are stored in DynamoDB.
+7. Downloads (dashboard): `POST /downloads` `{ bugId, kind }` (admin only) reads the S3 key stored on the bug and presigns a GetObject URL, valid for 300 s. The browser loads the screenshot or log straight from S3. The key always comes from the bug item, never from the request, so the route can't be used to read other objects.
+8. Every response carries `x-lumalens-instance`, an id made once per execution environment, and each cold start logs a `cold_start` line to CloudWatch. The [restart test](../README.md#7-verification-persistence-after-restart-and-failurerecovery) uses it to show that data read after a restart came from DynamoDB.
 
 ### Clients
 
@@ -92,6 +98,8 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
 - **WebGL loader snippet** ([`webgl-snippet/`](../webgl-snippet/README.md)):
   - Runs in the web page before Unity starts, and reports "the game won't load" failures with `fetch()`: wrong `Content-Encoding`, missing build files, `createUnityInstance` rejecting.
   - Each broken build sends one report.
+- **Web dashboard** ([`dashboard/`](../dashboard/README.md)):
+  - A React (Vite) app in the browser, with the admin key: projects, each project's bugs with filters, a bug's details with its screenshot and log (through `POST /downloads`), status changes, and an editor vs build `envSnapshot` comparison.
 
 ## S3 bucket
 
@@ -101,7 +109,7 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
 - **Encryption:** default SSE-S3 (AES256).
 - **Layout:** `screenshots/<projectId>/<bugId>.png` and `logs/<projectId>/<bugId>.txt`, so one project's files share a prefix.
 - **Lifecycle:** objects under `logs/` expire after 30 days; incomplete multipart uploads are aborted after 1 day. Screenshots are kept (see [Future work](#future-work)).
-- **CORS:** `PUT` with `Content-Type` from any origin, so a browser (WebGL) build can upload. For a release, narrow `AllowedOrigins` to the origin the game is served from (the same list as the Function URL's CORS, see Network). Native builds don't need CORS.
+- **CORS:** `PUT` with `Content-Type` and `GET` from any origin, so a browser (WebGL) build can upload and the dashboard can read a log. For a release, narrow `AllowedOrigins` to the origin the game is served from (the same list as the Function URL's CORS, see Network). Native builds don't need CORS.
 - Presigned URLs are signed with the Lambda's LabRole session credentials, so a URL also stops working when that session expires, even within its 300 s.
 
 ## IAM
@@ -141,7 +149,7 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
     },
     {
       "Effect": "Allow",
-      "Action": "s3:PutObject",
+      "Action": ["s3:PutObject", "s3:GetObject"],
       "Resource": [
         "arn:aws:s3:::lumalens-shots-542230/screenshots/*",
         "arn:aws:s3:::lumalens-shots-542230/logs/*"
@@ -161,7 +169,7 @@ It would also need the standard CloudWatch Logs write permissions (`AWSLambdaBas
 - **CORS:** configured on the Function URL itself (`--cors`, lab guide Step 3).
   - Settings: origins `*` for the course, methods `GET/POST/PUT/DELETE`, headers `content-type`, `x-lumalens-key` and `x-lumalens-admin-key`.
   - The Function URL answers the browser's preflight `OPTIONS` without invoking the Lambda, so the key check never sees it. The Lambda adds no CORS headers of its own, because adding them twice would break CORS.
-  - Browsers use it from a WebGL build (the in-game client), the loader snippet in `webgl-snippet/`, and later the dashboard. The S3 bucket has its own CORS rule for the presigned `PUT` (see above).
+  - Browsers use it from a WebGL build (the in-game client), the loader snippet in `webgl-snippet/`, and the dashboard. The S3 bucket has its own CORS rule for the presigned `PUT` and `GET` (see above).
   - `npm run test:cors` checks both. With API Gateway (intended), the same settings go on the HTTP API's built-in CORS.
 
 ## Future work
@@ -180,7 +188,7 @@ What the deployed system leaves out, and what we would do next. The **priority o
 - **A place for authorizers:** a Lambda authorizer or a JWT authorizer (see 2), checked before the Lambda runs and cached.
 
 **Migration cost: low, with no code change.**
-1. Create an HTTP API with a Lambda proxy integration (payload format 2.0) and either the 12 routes or one `$default` route.
+1. Create an HTTP API with a Lambda proxy integration (payload format 2.0) and either the 13 routes or one `$default` route.
 2. Move the CORS settings from the Function URL to the API's CORS config.
 3. Set the stage throttling.
 4. Point clients at the new URL (`LumaLensConfig.apiUrl`, the WebGL template variable, and the scripts' `LUMALENS_API_URL`), then delete the Function URL.
@@ -211,7 +219,7 @@ Next steps, from cheap to strong:
 | **Pagination** | `GET /projects/{id}/bugs` returns at most 500 reports, with no way to get the rest (`GET /projects` lists all projects) | Return `nextToken` (from `LastEvaluatedKey`) and accept it back; let the client pick `limit` |
 | **Files left behind** | `DELETE /bugs/{id}` deletes the item but **not** its screenshot and log in S3 | Delete both objects in the same request (`s3:DeleteObject` on the two prefixes), or clean up from a DynamoDB Stream |
 | **Data retention** | Logs expire after 30 days, but **screenshots and report items are kept forever** | A DynamoDB TTL attribute (`expiresAt`, for example 90 days, per project), and a lifecycle rule on `screenshots/` matching it |
-| **Reading reports** | Only `curl` with the admin key; screenshots and logs can't be opened, because there is no presigned GET | The dashboard (`feat/dashboard`): project list, bug list per project with filters, and the editor vs build `envSnapshot` diff side by side. It needs a presigned GET route for the files |
+| **Dashboard login** | The dashboard (done) asks for the admin key and keeps it in the browser's session storage | Per-user login (Authentication, step 4) |
 | **Offline retry** | A report or upload that fails (no network, API down) is dropped | A small queue on disk in the Unity client (`Application.persistentDataPath`), retried at the next start, with an age limit |
 | **WebGL builds** | No log tail on WebGL (no log file in the browser). On Direct3D 12, screenshots are rendered from the cameras and miss Screen Space - Overlay UI | Capture the browser console as the "log" on WebGL; revisit Unity's screen capture on Direct3D 12 in later Unity versions |
 | **CORS origin** | `*` for the course | Narrow the Function URL and the bucket to the real itch.io CDN origin (the procedure is in lab guide Step 3; `npm run test:cors -- --blocked-origin` checks it) |
@@ -225,7 +233,7 @@ In order of value per effort:
 2. Delete a bug's S3 files with the bug.
 3. Pagination.
 4. Retention (TTL + screenshot lifecycle).
-5. The dashboard with presigned GET.
+5. ~~The dashboard with presigned GET.~~ Done: `dashboard/` and `POST /downloads`.
 6. API Gateway + WAF, as soon as the account allows it.
 7. Per-user login.
 
