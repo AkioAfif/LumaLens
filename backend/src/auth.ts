@@ -1,11 +1,20 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { verifySession } from './users.js';
 import type { ProjectRecord } from './validation.js';
 
 export const ADMIN_HEADER = 'x-lumalens-admin-key';
 export const PROJECT_HEADER = 'x-lumalens-key';
+export const AUTHORIZATION_HEADER = 'authorization';
 
-/** Who is calling. A project caller carries the project row its key resolved to. */
-export type Caller = { kind: 'admin' } | { kind: 'project'; project: ProjectRecord };
+/**
+ * Who is calling. A project caller carries the project row its key resolved to. A user is a
+ * dashboard account signed in with email and password (a bearer session token); it may do what
+ * the admin key does, as a member of the team.
+ */
+export type Caller =
+  | { kind: 'admin' }
+  | { kind: 'project'; project: ProjectRecord }
+  | { kind: 'user'; user: { id: string; email: string; name: string } };
 
 /** Loads a project by id, or undefined if it doesn't exist. Injected so auth stays testable. */
 export type ProjectLoader = (id: string) => Promise<ProjectRecord | undefined>;
@@ -40,7 +49,7 @@ export function parseProjectKey(key: string): { projectId: string; secret: strin
  * Constant-time compare of two strings. Both sides are hashed first so the buffers always have
  * equal length (timingSafeEqual requires it) and the length of the expected value isn't leaked.
  */
-function safeEqual(a: string, b: string): boolean {
+export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(sha256(a), sha256(b));
 }
 
@@ -61,7 +70,8 @@ async function resolveProject(provided: string, load: ProjectLoader): Promise<Ca
 /**
  * Resolves the caller from the request headers, or null (→ 401).
  * If the admin header is present it alone decides, so sending both headers means the admin key
- * wins, and a wrong admin key is a 401 even next to a valid project key.
+ * wins, and a wrong admin key is a 401 even next to a valid project key. Then the project key,
+ * then `Authorization: Bearer <session token>`.
  */
 export async function authenticate(
   headers: Record<string, string | undefined> | undefined,
@@ -71,6 +81,12 @@ export async function authenticate(
   if (admin !== undefined) return isAdmin(admin) ? { kind: 'admin' } : null;
   const projectKey = headers?.[PROJECT_HEADER];
   if (projectKey !== undefined) return resolveProject(projectKey, load);
+  const authorization = headers?.[AUTHORIZATION_HEADER];
+  if (authorization !== undefined) {
+    const m = /^Bearer\s+(\S+)$/i.exec(authorization.trim());
+    const claims = m ? verifySession(m[1]!) : null;
+    return claims ? { kind: 'user', user: { id: claims.sub, email: claims.email, name: claims.name } } : null;
+  }
   return null;
 }
 
