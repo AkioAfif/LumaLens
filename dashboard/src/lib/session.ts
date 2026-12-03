@@ -1,9 +1,10 @@
-// The connection (API URL + admin key) lives in sessionStorage only: it's gone when the tab
-// closes, and it's never written into the code or the build. The URL alone is also kept in
-// localStorage, so the next session only asks for the key.
-import type { ApiConfig } from '../api';
+// The signed-in session (API URL, session token, user) lives in sessionStorage only: it's gone
+// when the tab closes, and it's never written into the code or the build. The token expires on
+// the server after 12 hours anyway. The API URL alone is also kept in localStorage, so the next
+// sign-in doesn't ask for it (unless it comes from VITE_LUMALENS_API_URL, see config.ts).
+import type { User } from '../types';
 
-const SESSION_KEY = 'lumalens.connection';
+const SESSION_KEY = 'lumalens.session';
 const URL_KEY = 'lumalens.apiUrl';
 
 export interface KeyValueStore {
@@ -12,30 +13,40 @@ export interface KeyValueStore {
   removeItem(key: string): void;
 }
 
-export function loadConnection(session: KeyValueStore): ApiConfig | null {
+export interface Session {
+  apiUrl: string;
+  token: string;
+  user: User;
+  expiresAt: string;
+}
+
+/** The stored session, or null if there is none, it's unreadable, or it has expired. */
+export function loadSession(session: KeyValueStore, now = Date.now()): Session | null {
   try {
     const raw = session.getItem(SESSION_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ApiConfig>;
-    if (typeof parsed.apiUrl === 'string' && typeof parsed.adminKey === 'string' && parsed.apiUrl && parsed.adminKey) {
-      return { apiUrl: parsed.apiUrl, adminKey: parsed.adminKey };
-    }
+    const s = JSON.parse(raw) as Partial<Session>;
+    const valid = typeof s.apiUrl === 'string' && !!s.apiUrl
+      && typeof s.token === 'string' && !!s.token
+      && typeof s.user?.email === 'string' && typeof s.user.name === 'string'
+      && typeof s.expiresAt === 'string' && Date.parse(s.expiresAt) > now;
+    return valid ? (s as Session) : null;
   } catch {
-    // Unreadable or blocked storage: ask again.
+    // Unreadable or blocked storage: sign in again.
+    return null;
   }
-  return null;
 }
 
-export function saveConnection(session: KeyValueStore, local: KeyValueStore, config: ApiConfig): void {
+export function saveSession(session: KeyValueStore, local: KeyValueStore, value: Session): void {
   try {
-    session.setItem(SESSION_KEY, JSON.stringify(config));
-    local.setItem(URL_KEY, config.apiUrl);
+    session.setItem(SESSION_KEY, JSON.stringify(value));
+    local.setItem(URL_KEY, value.apiUrl);
   } catch {
     // Storage blocked (private mode): the app still works until the page reloads.
   }
 }
 
-export function clearConnection(session: KeyValueStore): void {
+export function clearSession(session: KeyValueStore): void {
   try {
     session.removeItem(SESSION_KEY);
   } catch {
