@@ -28,7 +28,7 @@ A developer creates a **project** (name and engine) with the admin key and gets 
 
 | Credential | Header | Who holds it | What it can do |
 |---|---|---|---|
-| **Admin key** | `x-lumalens-admin-key` | You, in scripts and later the dashboard. Lambda env var `LUMALENS_ADMIN_KEY` | Everything: manage projects, read, update and delete any bug |
+| **Admin key** | `x-lumalens-admin-key` | You, in scripts and the dashboard. Lambda env var `LUMALENS_ADMIN_KEY` | Everything: manage projects, read, update and delete any bug |
 | **Project key** | `x-lumalens-key` | Shipped inside game builds | **Write-only** for its own project: `POST /bugs`, `POST /uploads`, `PUT /bugs/{id}` (S3 keys only) |
 
 - A project key looks like `llk_<projectId>.<secret>`. Only a hash of the secret is stored, so the full key is shown **once**, when the project is created or its key is rotated. The API shows the last 4 characters as `keyHint`.
@@ -92,8 +92,11 @@ A missing or wrong key is 401 on every route. "Admin" routes are 403 with a proj
 | Project | `POST` | `/bugs` | 201 item with the key's `projectId`; updates the project's `reportCount`, `lastReportAt`, `lastBuildVersion` | 400 `invalid_json` / `validation_failed`; 403 with the admin key (it names no project) |
 | Both | `PUT` | `/bugs/{id}` | 200 updated item | 400, 404 (also for a bug of another project) |
 | Both | `POST` | `/uploads` | 201 `{ uploadUrl, key, contentType, expiresIn }` | 400, 404 (unknown bug, or another project's), 500 if `BUCKET_NAME` is unset |
+| Admin | `POST` | `/downloads` | 200 `{ downloadUrl, key, contentType, expiresIn }`: a presigned S3 GET (5 min) for the bug's `screenshot` or `log`; the S3 key comes from the bug, never from the request | 400, 404 (unknown bug, or no such file on it), 500 if `BUCKET_NAME` is unset |
 
 There is no global `GET /bugs` any more: bugs are always listed per project.
+
+Every response carries an `x-lumalens-instance` header: a short id made once per Lambda execution environment, at cold start (which also writes a `cold_start` line to CloudWatch). It shows whether two responses came from the same environment, which is how the [restart test](#7-verification-persistence-after-restart-and-failurerecovery) proves the data came from DynamoDB and not from memory.
 
 ### Uploading a screenshot or log
 
@@ -135,11 +138,12 @@ npm run test:crud      # CRUD cycle against the deployed API (see Deploy, step 4
 npm run test:unity-e2e # Unity client editor + build reports against the deployed API (docs/lab-guide.md, step 6)
 npm run test:cors      # CORS as a browser sees it, Function URL and S3 (docs/lab-guide.md, step 7)
 npm run test:webgl     # WebGL loader snippet unit tests (node --test, offline)
+npm run test:recovery  # persistence after a Lambda restart + failure/recovery (needs the AWS CLI, see Deploy, step 7)
 npm run dashboard      # web dashboard at http://localhost:5173 (dashboard/README.md); run npm --prefix dashboard ci first
 npm run deploy         # upload function.zip to lumalens-api (see Deploy, step 6)
 ```
 
-Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy, CRUD, CORS and Unity end-to-end tests), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (WebGL template that reports "game won't load" before Unity starts, Week 14, see [its README](webgl-snippet/README.md)) and `dashboard/` (web dashboard for projects, bugs, screenshots, logs and editor vs build comparison, see [its README](dashboard/README.md)).
+Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy, CRUD, CORS, restart and failure/recovery, and Unity end-to-end tests), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (WebGL template that reports "game won't load" before Unity starts, Week 14, see [its README](webgl-snippet/README.md)) and `dashboard/` (web dashboard for projects, bugs, screenshots, logs and editor vs build comparison, see [its README](dashboard/README.md)).
 
 ## Deploy (AWS Academy sandbox)
 
@@ -274,12 +278,57 @@ Or locally with `npm run deploy`, after putting the session's AWS CLI credential
 3. In the console's environment variables: remove `LUMALENS_KEY`, add `LUMALENS_ADMIN_KEY` and `PROJECTS_TABLE_NAME` = `LumaLensProjects`. Until then, every request is 401 (or 500 for project routes).
 4. Create a project (step 4) and put its key in the game. Reports sent before have no `projectId`, so they don't appear in any project's list; read or delete them by id, or let the session end.
 
+### 7. Verification: persistence after restart, and failure/recovery
+
+Run from **CloudShell** in the cloned repo (it already has the AWS CLI and the sandbox credentials), after `git pull` and a redeploy (step 6). Type the admin key instead of pasting it into a command, so it stays out of the shell history:
+
+```bash
+read -rs LUMALENS_ADMIN_KEY && export LUMALENS_ADMIN_KEY
+export LUMALENS_API_URL=https://<url-id>.lambda-url.us-east-1.on.aws
+node scripts/test-recovery.mjs      # saves docs/evidence/recovery-test.txt
+```
+
+(From a PC: `npm run test:recovery`, with the session's credentials in `~/.aws/credentials` and the two env vars set as in step 4.)
+
+| Part | What happens | Expected |
+|---|---|---|
+| **Persistence** | Create a project and a bug, change the bug, read both back. Then **restart the Lambda** (change its description: Lambda retires every running execution environment) and read them again | The bug and the project are unchanged, and the response comes from a **new** `x-lumalens-instance` (a cold start), so the data came from DynamoDB |
+| **Failure** | Remove `BUCKET_NAME` from the Lambda's environment, as a bad configuration change would | `POST /uploads` is `500 internal_error`, reading the bug is still 200, and CloudWatch Logs has `BUCKET_NAME env var is not set` |
+| **Recovery** | Put the original environment back | `POST /uploads` is 201 again and the bug is intact |
+
+The script always restores the environment and description, also when a step fails or on Ctrl+C, and deletes its project and bug (`--keep` leaves them). The transcript lists environment variables by name only and masks every key and presigned URL. Expected: `RESULT: all checks passed`.
+
+Other evidence for the same requirements:
+
+| Requirement | Evidence |
+|---|---|
+| API tests | `npm run test:crud` (CRUD on projects and bugs, 401/403/404/409, key rotation), `--uploads`, `npm run test:cors`, `npm run test:unity-e2e`; 141 backend + 38 dashboard unit tests (`npm test` in `backend/` and `dashboard/`) |
+| Security | Admin key only in the Lambda's environment; project keys are write-only, stored as a hash and rotatable (`test:crud` steps 9–14, 18–19); S3 Block Public Access and SSE-S3; no secrets in Git (`.gitignore` covers `.env*` and `docs/evidence/`) |
+| Monitoring | CloudWatch Logs `/aws/lambda/lumalens-api`: `cold_start` lines, request errors, the `F5` error above |
+
+### 8. Cleanup (end of the session)
+
+The sandbox deletes everything when the session ends, but clean up yourself before submitting so nothing keeps running. In CloudShell:
+
+```bash
+aws lambda delete-function-url-config --function-name lumalens-api
+aws lambda delete-function --function-name lumalens-api
+aws s3 rm s3://lumalens-shots-542230 --recursive          # a stack can't delete a bucket that still holds objects
+aws cloudformation delete-stack --stack-name lumalens-bucket
+aws cloudformation delete-stack --stack-name lumalens-table  # deletes both tables and all reports
+aws cloudformation wait stack-delete-complete --stack-name lumalens-bucket
+aws cloudformation wait stack-delete-complete --stack-name lumalens-table
+aws logs delete-log-group --log-group-name /aws/lambda/lumalens-api
+```
+
+Then check that nothing is left: `aws lambda list-functions --query 'Functions[].FunctionName'`, `aws dynamodb list-tables`, `aws s3 ls | grep lumalens`, `aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE`. Locally, close the dashboard (`Ctrl+C`), remove `LUMALENS_ADMIN_KEY` from the shell (`Remove-Item Env:LUMALENS_ADMIN_KEY` / `unset LUMALENS_ADMIN_KEY`) and any credentials from `~/.aws/credentials`, and check `git status` shows no `.env` or evidence file staged. The admin key is useless once the function is gone.
+
 ### Intended: API Gateway HTTP API
 
 Where API Gateway is allowed (for example a full Learner Lab), put an HTTP API in front of the same Lambda instead of the Function URL:
 
 - API Gateway → **Create API** → HTTP API → Build. Integration: Lambda `lumalens-api` (payload format 2.0). API name `lumalens-http`.
-- Routes, all to that integration: `ANY /projects`, `ANY /projects/{proxy+}`, `POST /bugs`, `ANY /bugs/{id}`, `POST /uploads` (the Lambda answers 404 or 403 for the methods it doesn't serve). Stage `$default`, auto-deploy on.
+- Routes, all to that integration: `ANY /projects`, `ANY /projects/{proxy+}`, `POST /bugs`, `ANY /bugs/{id}`, `POST /uploads`, `POST /downloads` (the Lambda answers 404 or 403 for the methods it doesn't serve). Stage `$default`, auto-deploy on.
 - Protect → **Throttling** → `$default` stage: rate **10**, burst **20**.
 
 The handler needs no changes; point `LUMALENS_API_URL` at the HTTP API's invoke URL.

@@ -51,6 +51,15 @@ export interface HttpApiEvent {
 
 const LIST_CAP = 500;
 
+/**
+ * Made once per execution environment, at cold start. Every response carries it as
+ * `x-lumalens-instance`, so a test can see that a restart really started a fresh Lambda
+ * environment (and that the data it then reads came from DynamoDB, not from memory).
+ */
+export const INSTANCE_ID = randomUUID().slice(0, 8);
+const INSTANCE_STARTED_AT = new Date().toISOString();
+console.log(JSON.stringify({ event: 'cold_start', instance: INSTANCE_ID, startedAt: INSTANCE_STARTED_AT }));
+
 /** GSI on the reports table: partition key projectId, sort key createdAt. */
 const PROJECT_INDEX = 'byProject';
 
@@ -563,6 +572,11 @@ async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse>
 }
 
 export async function handler(event: HttpApiEvent): Promise<HttpResponse> {
+  const res = await handle(event);
+  return { ...res, headers: { ...res.headers, 'x-lumalens-instance': INSTANCE_ID } };
+}
+
+async function handle(event: HttpApiEvent): Promise<HttpResponse> {
   try {
     const caller = await authenticate(event.headers, loadProject);
     if (!caller) return unauthorized();

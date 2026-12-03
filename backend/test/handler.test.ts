@@ -11,7 +11,7 @@ import {
 import { mockClient } from 'aws-sdk-client-mock';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateProjectKey } from '../src/auth.js';
-import { handler, type HttpApiEvent } from '../src/handler.js';
+import { handler, INSTANCE_ID, type HttpApiEvent } from '../src/handler.js';
 import type { ProjectRecord } from '../src/validation.js';
 
 const ADMIN = 'test-admin-key';
@@ -274,6 +274,29 @@ describe('request parsing and validation', () => {
     const res = await handler(event('PUT', `/bugs/${ID}`, { body: {} }));
     expect(res.statusCode).toBe(400);
     expect(parse(res.body).error).toBe('validation_failed');
+  });
+});
+
+describe('x-lumalens-instance header', () => {
+  it('is on every response, the same id for the life of the environment', async () => {
+    expect(INSTANCE_ID).toMatch(/^[0-9a-f]{8}$/);
+    const unauthorized = await handler(event('GET', `/bugs/${ID}`, { key: null }));
+    ddbMock.on(GetCommand, { TableName: REPORTS }).resolves({ Item: { id: ID } });
+    const found = await handler(event('GET', `/bugs/${ID}`));
+    ddbMock.on(DeleteCommand).resolves({ Attributes: { id: ID } });
+    const deleted = await handler(event('DELETE', `/bugs/${ID}`));
+    for (const res of [unauthorized, found, deleted]) {
+      expect(res.headers?.['x-lumalens-instance']).toBe(INSTANCE_ID);
+    }
+    expect(found.headers?.['content-type']).toBe('application/json');
+  });
+
+  it('is on a 500 as well', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    ddbMock.on(GetCommand, { TableName: REPORTS }).rejects(new Error('boom'));
+    const res = await handler(event('GET', `/bugs/${ID}`));
+    expect(res.statusCode).toBe(500);
+    expect(res.headers?.['x-lumalens-instance']).toBe(INSTANCE_ID);
   });
 });
 

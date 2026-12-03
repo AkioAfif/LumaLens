@@ -1,4 +1,4 @@
-# LumaLens — sandbox deploy guide (steps 0–5)
+# LumaLens — sandbox deploy guide (steps 0–10)
 
 Step-by-step walkthrough for deploying LumaLens in the **AWS Academy Cloud Foundations sandbox** and testing it. Everything goes in **us-east-1**. The evidence in `docs/evidence/` from 26 Nov 2026 was produced with the earlier single-key version (`LUMALENS_KEY`); this guide now describes the version with **projects**: an admin key for you, and a project key per game (see [README → Projects and keys](../README.md#projects-and-keys)).
 
@@ -356,6 +356,52 @@ Open `http://localhost:5173`, then enter the Function URL and your admin key. Op
 
 ---
 
+## Step 9 — Persistence after restart, and failure/recovery (CloudShell, ~5 min)
+
+Needs the AWS CLI with the session's credentials, so run it in **CloudShell**, in `~/LumaLens` after `git pull` and a redeploy of the current code (README, Deploy step 6: the code must send the `x-lumalens-instance` header). Type the admin key instead of pasting it into a command:
+
+```bash
+read -rs LUMALENS_ADMIN_KEY && export LUMALENS_ADMIN_KEY
+export LUMALENS_API_URL=https://<url-id>.lambda-url.us-east-1.on.aws
+node scripts/test-recovery.mjs
+```
+
+What it does (details: [README, Deploy step 7](../README.md#7-verification-persistence-after-restart-and-failurerecovery)):
+- **Persistence:** creates a project and a bug, changes the bug, restarts the Lambda (a configuration change, so every warm environment is retired) and reads both again: same data, served by a new `x-lumalens-instance`.
+- **Failure:** removes `BUCKET_NAME` from the Lambda's environment. `POST /uploads` answers `500`, reading the bug still works, and CloudWatch has `BUCKET_NAME env var is not set`.
+- **Recovery:** puts the environment back. `POST /uploads` answers `201` again.
+
+The script restores the environment by itself, also on a failed step or Ctrl+C, and then deletes its project and bug. Expected: `RESULT: all checks passed`. Copy the transcript (`docs/evidence/recovery-test.txt` in CloudShell) with **Actions → Download file**.
+
+For the video, the script runs too fast to follow, so you can also show the failure by hand in the console (Lambda → Configuration → Environment variables → remove `BUCKET_NAME`; call `POST /uploads`; CloudWatch → Log groups → `/aws/lambda/lumalens-api` → **Search log group** for `BUCKET_NAME`; add `BUCKET_NAME` = `lumalens-shots-542230` back; call again).
+
+- 📸 The terminal output, with `P5`/`P6` (new instance, same data) and `F3`/`F5`/`F7` (500, the CloudWatch error, 201 again) visible.
+- 📸 CloudWatch → `/aws/lambda/lumalens-api` → the log stream with `BUCKET_NAME env var is not set`, and one with a `cold_start` line.
+- 📸 Lambda → Configuration → Environment variables after the test, showing all four variables back (values hidden or blurred).
+
+---
+
+## Step 10 — Cleanup (CloudShell, ~3 min)
+
+Do this after the last screenshot and the video, before submitting:
+
+```bash
+aws lambda delete-function-url-config --function-name lumalens-api
+aws lambda delete-function --function-name lumalens-api
+aws s3 rm s3://lumalens-shots-542230 --recursive
+aws cloudformation delete-stack --stack-name lumalens-bucket
+aws cloudformation delete-stack --stack-name lumalens-table
+aws cloudformation wait stack-delete-complete --stack-name lumalens-bucket
+aws cloudformation wait stack-delete-complete --stack-name lumalens-table
+aws logs delete-log-group --log-group-name /aws/lambda/lumalens-api
+```
+
+The bucket must be emptied first, or its stack ends in `DELETE_FAILED`. Check: `aws lambda list-functions`, `aws dynamodb list-tables` and `aws s3 ls` show nothing named `lumalens`. Then, on your PC: stop the dashboard, clear `LUMALENS_ADMIN_KEY` from the shell, remove the session's keys from `~/.aws/credentials`, and check `git status` (no `.env`, no `docs/evidence/` files staged).
+
+- 📸 CloudFormation → Stacks, showing both stacks `DELETE_COMPLETE` (filter: Deleted).
+
+---
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -382,6 +428,10 @@ Open `http://localhost:5173`, then enter the Function URL and your admin key. Op
 | Browser console: `The 'Access-Control-Allow-Origin' header contains multiple values` | CORS headers are added twice. Don't add CORS headers in the Lambda as well as on the Function URL |
 | WebGL screenshot `PUT` to S3 blocked by CORS | The bucket's CORS rule is missing (Step 5) or doesn't list the game's origin |
 | Dashboard: screenshot shows but the log says "Could not read the log from S3" | The bucket's CORS rule doesn't allow `GET`. Update the `lumalens-bucket` stack with the current `infra/s3-bucket.yaml` |
+| `test-recovery.mjs`: `Could not read the Lambda configuration` | No AWS CLI credentials. Run it in CloudShell |
+| `test-recovery.mjs`: `the response came from a new execution environment` FAILS with `no header` | The deployed code is older than this branch. Redeploy (README, Deploy step 6) |
+| `test-recovery.mjs` stopped and `POST /uploads` is still 500 | The restore failed (the script prints the variable names). Add `BUCKET_NAME` = `lumalens-shots-542230` back in the console |
+| Bucket stack `DELETE_FAILED` | The bucket still has objects. `aws s3 rm s3://lumalens-shots-542230 --recursive`, then delete the stack again |
 | Dashboard: "The admin key was rejected" | Same as `401` with the admin key above. A project key never works in the dashboard |
 
 ---
@@ -410,3 +460,7 @@ Open `http://localhost:5173`, then enter the Function URL and your admin key. Op
 - [ ] `npm run test:cors` terminal output
 - [ ] WebGL load failure: browser + DevTools Network, and the report in the project (optional)
 - [ ] Dashboard: bug list, a build report with screenshot and log, and the compare view
+- [ ] `test-recovery.mjs` terminal output (persistence after restart + failure/recovery)
+- [ ] CloudWatch: `BUCKET_NAME env var is not set` and a `cold_start` line
+- [ ] Lambda environment variables restored after the test
+- [ ] Cleanup: both stacks `DELETE_COMPLETE`
