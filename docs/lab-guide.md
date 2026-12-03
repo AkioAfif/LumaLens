@@ -69,7 +69,7 @@ R=$(aws iam get-role --role-name LabRole --query Role.Arn --output text)
 aws cloudformation create-stack --stack-name lumalens-table \
   --template-body file://infra/dynamodb-table.yaml --role-arn $R
 aws cloudformation wait stack-create-complete --stack-name lumalens-table
-for t in LumaLensReports LumaLensProjects; do
+for t in LumaLensReports LumaLensProjects LumaLensUsers; do
   aws dynamodb describe-table --table-name $t \
     --query 'Table.[TableName,TableStatus,BillingModeSummary.BillingMode]' --output text
 done
@@ -77,7 +77,7 @@ aws dynamodb describe-table --table-name LumaLensReports \
   --query 'Table.GlobalSecondaryIndexes[].[IndexName,IndexStatus]' --output text
 ```
 
-Expected: `LumaLensReports ACTIVE PAY_PER_REQUEST`, `LumaLensProjects ACTIVE PAY_PER_REQUEST`, and `byProject ACTIVE`.
+Expected: `LumaLensReports`, `LumaLensProjects` and `LumaLensUsers` `ACTIVE PAY_PER_REQUEST`, and `byProject ACTIVE`.
 
 If the stack already exists in this session (deployed before projects), use `update-stack` with the same arguments and `wait stack-update-complete`.
 
@@ -96,7 +96,7 @@ Still in CloudShell, in `~/LumaLens`:
 cd backend && npm ci && npm test && npm run build
 aws lambda create-function --function-name lumalens-api --runtime nodejs20.x \
   --architectures x86_64 --handler index.handler --role $R --timeout 10 \
-  --environment 'Variables={TABLE_NAME=LumaLensReports,PROJECTS_TABLE_NAME=LumaLensProjects}' \
+  --environment 'Variables={TABLE_NAME=LumaLensReports,PROJECTS_TABLE_NAME=LumaLensProjects,USERS_TABLE_NAME=LumaLensUsers}' \
   --zip-file fileb://dist/function.zip
 aws lambda wait function-active --function-name lumalens-api
 ```
@@ -104,7 +104,8 @@ aws lambda wait function-active --function-name lumalens-api
 **Add your admin key in the console** so it never lands in a terminal history:
 
 1. Lambda → `lumalens-api` → **Configuration** → **Environment variables** → **Edit**.
-2. **Add environment variable**: Key `LUMALENS_ADMIN_KEY`, Value = your key from 0.2. Keep `TABLE_NAME` and `PROJECTS_TABLE_NAME`.
+2. **Add environment variable**: Key `LUMALENS_ADMIN_KEY`, Value = your key from 0.2. Keep `TABLE_NAME`, `PROJECTS_TABLE_NAME` and `USERS_TABLE_NAME`.
+   Also add `LUMALENS_INVITE_CODE` = a code you make up (for example `node -e "console.log(require('crypto').randomBytes(9).toString('base64url'))"`). People need it to create a dashboard account (Step 8).
 3. If an old `LUMALENS_KEY` is there, remove it: the code no longer reads it.
 4. **Save**.
 
@@ -120,7 +121,7 @@ aws lambda add-permission --function-name lumalens-api --statement-id FunctionUr
 aws lambda add-permission --function-name lumalens-api --statement-id FunctionUrlInvoke \
   --action lambda:InvokeFunction --principal '*' --invoked-via-function-url
 aws lambda create-function-url-config --function-name lumalens-api --auth-type NONE \
-  --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","PUT","DELETE"],"AllowHeaders":["content-type","x-lumalens-key","x-lumalens-admin-key"],"MaxAge":3600}' \
+  --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","PUT","DELETE"],"AllowHeaders":["content-type","authorization","x-lumalens-key","x-lumalens-admin-key"],"MaxAge":3600}' \
   --query FunctionUrl --output text
 ```
 
@@ -132,7 +133,7 @@ If the URL already exists without CORS (created before this step had `--cors`), 
 
 ```bash
 aws lambda update-function-url-config --function-name lumalens-api \
-  --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","PUT","DELETE"],"AllowHeaders":["content-type","x-lumalens-key","x-lumalens-admin-key"],"MaxAge":3600}'
+  --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","PUT","DELETE"],"AllowHeaders":["content-type","authorization","x-lumalens-key","x-lumalens-admin-key"],"MaxAge":3600}'
 ```
 
 `"*"` allows any website to call the API. That's fine for the course: every call still needs a key, and a project key can only write to its own project. For a real release, put the exact origin the game is served from instead. On itch.io that's the HTML5 CDN domain, not `itch.io`: open the game page, DevTools → Network, and copy the `Origin` header of the request to the Function URL. Use the same list for the bucket's `AllowedOrigins` (`infra/s3-bucket.yaml`), then check with `npm run test:cors -- --blocked-origin https://example.com` (Step 7).
@@ -348,8 +349,16 @@ npm --prefix dashboard ci
 npm run dashboard
 ```
 
-Open `http://localhost:5173`, then enter the Function URL and your admin key. Open the `Unity E2E …` project from Step 6. A build report shows its screenshot and `Player.log`, and **Compare with the editor report** shows the two runs' environment side by side, with the differences highlighted.
+Put the Function URL in `dashboard/.env.local` (git-ignored; restart `npm run dashboard` after creating it):
 
+```
+VITE_LUMALENS_API_URL=https://<url-id>.lambda-url.us-east-1.on.aws
+```
+
+Open `http://localhost:5173`: the landing page explains LumaLens without jargon. **Create account** with your name, email, a password and the invite code from Step 2, and you're signed in. (Next time: **Log in**.) The session lasts 12 hours in that tab. Open the `Unity E2E …` project from Step 6. A build report shows its screenshot and `Player.log`, and **Compare with the editor report** shows the two runs' environment side by side, with the differences highlighted.
+
+- 📸 The landing page, and the sign-up page.
+- 📸 DynamoDB → **Explore items** → `LumaLensUsers`: your account, with `passwordHash` (`scrypt$…`), never the password.
 - 📸 The project's bug list.
 - 📸 A build report with its screenshot and log.
 - 📸 The compare view of an editor and a build report.
@@ -432,7 +441,11 @@ The bucket must be emptied first, or its stack ends in `DELETE_FAILED`. Check: `
 | `test-recovery.mjs`: `the response came from a new execution environment` FAILS with `no header` | The deployed code is older than this branch. Redeploy (README, Deploy step 6) |
 | `test-recovery.mjs` stopped and `POST /uploads` is still 500 | The restore failed (the script prints the variable names). Add `BUCKET_NAME` = `lumalens-shots-542230` back in the console |
 | Bucket stack `DELETE_FAILED` | The bucket still has objects. `aws s3 rm s3://lumalens-shots-542230 --recursive`, then delete the stack again |
-| Dashboard: "The admin key was rejected" | Same as `401` with the admin key above. A project key never works in the dashboard |
+| Dashboard: "Sign-ups are closed" | `LUMALENS_INVITE_CODE` isn't set on the Lambda (Step 2) |
+| Dashboard: "That invite code is not right" | It must match `LUMALENS_INVITE_CODE` exactly (watch for spaces) |
+| Dashboard: "Your session has ended" right after logging in | The admin key on the Lambda changed (it signs the sessions), or the session is over 12 hours old. Log in again |
+| Dashboard: `500` on sign-up or log-in | `USERS_TABLE_NAME` is missing, or the `LumaLensUsers` table isn't there yet: update the `lumalens-table` stack (Step 1) |
+| Browser console: `Request header field authorization is not allowed` | The Function URL's CORS lacks `authorization`. Re-run the Step 3 CORS command |
 
 ---
 
@@ -459,7 +472,8 @@ The bucket must be emptied first, or its stack ends in `DELETE_FAILED`. Check: `
 - [ ] Lambda Function URL configuration showing the CORS settings
 - [ ] `npm run test:cors` terminal output
 - [ ] WebGL load failure: browser + DevTools Network, and the report in the project (optional)
-- [ ] Dashboard: bug list, a build report with screenshot and log, and the compare view
+- [ ] Dashboard: landing page, sign-up, bug list, a build report with screenshot and log, and the compare view
+- [ ] DynamoDB `LumaLensUsers` item with a `scrypt$…` hash
 - [ ] `test-recovery.mjs` terminal output (persistence after restart + failure/recovery)
 - [ ] CloudWatch: `BUCKET_NAME env var is not set` and a `cold_start` line
 - [ ] Lambda environment variables restored after the test

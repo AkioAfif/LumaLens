@@ -10,11 +10,11 @@ More detail: [docs/architecture.md](docs/architecture.md) · API contract: [docs
 
 - **Lambda Function URL** (HTTPS endpoint, auth type `NONE`, payload format 2.0), `us-east-1`
 - **AWS Lambda** `lumalens-api`: Node.js 20, TypeScript bundled with esbuild, handler `index.handler`, runs as the lab's `LabRole`
-- **DynamoDB** tables `LumaLensReports` (partition key `id`, GSI `byProject` on `projectId` + `createdAt`) and `LumaLensProjects` (partition key `id`), both on-demand, created with CloudFormation ([`infra/dynamodb-table.yaml`](infra/dynamodb-table.yaml))
+- **DynamoDB** tables `LumaLensReports` (partition key `id`, GSI `byProject` on `projectId` + `createdAt`) `LumaLensProjects` (partition key `id`) and `LumaLensUsers` (dashboard accounts, partition key `email`), all on-demand, created with CloudFormation ([`infra/dynamodb-table.yaml`](infra/dynamodb-table.yaml))
 - **S3** bucket `lumalens-shots-542230` for screenshots and logs (private, SSE-S3, `logs/` expire after 30 days), created with CloudFormation ([`infra/s3-bucket.yaml`](infra/s3-bucket.yaml)). Clients upload straight to S3 with a presigned PUT URL from `POST /uploads`
 - **CloudWatch Logs** for request and error logs
 - **zod** for validation, **AWS SDK v3** (`@aws-sdk/lib-dynamodb`, `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`, all bundled into the zip) for data access, **vitest** + **aws-sdk-client-mock** for tests
-- Auth: an **admin key** (`x-lumalens-admin-key`, Lambda env var `LUMALENS_ADMIN_KEY`) and per-project **project keys** (`x-lumalens-key`), see [Projects and keys](#projects-and-keys)
+- Auth: an **admin key** (`x-lumalens-admin-key`, Lambda env var `LUMALENS_ADMIN_KEY`) per-project **project keys** (`x-lumalens-key`), and **dashboard accounts** (email + password, scrypt-hashed, 12-hour bearer session), see [Projects and keys](#projects-and-keys) and [Dashboard accounts](#dashboard-accounts)
 
 ### Why a Function URL instead of API Gateway
 
@@ -28,7 +28,8 @@ A developer creates a **project** (name and engine) with the admin key and gets 
 
 | Credential | Header | Who holds it | What it can do |
 |---|---|---|---|
-| **Admin key** | `x-lumalens-admin-key` | You, in scripts and the dashboard. Lambda env var `LUMALENS_ADMIN_KEY` | Everything: manage projects, read, update and delete any bug |
+| **Admin key** | `x-lumalens-admin-key` | You, in scripts. Lambda env var `LUMALENS_ADMIN_KEY` | Everything: manage projects, read, update and delete any bug |
+| **Session** | `Authorization: Bearer lls_…` | A team member signed in to the dashboard | What the admin key can do, except creating bugs; expires after 12 hours |
 | **Project key** | `x-lumalens-key` | Shipped inside game builds | **Write-only** for its own project: `POST /bugs`, `POST /uploads`, `PUT /bugs/{id}` (S3 keys only) |
 
 - A project key looks like `llk_<projectId>.<secret>`. Only a hash of the secret is stored, so the full key is shown **once**, when the project is created or its key is rotated. The API shows the last 4 characters as `keyHint`.
@@ -49,6 +50,17 @@ A developer creates a **project** (name and engine) with the admin key and gets 
 | `createdAt`, `updatedAt` | string | ISO 8601, set by the server |
 
 The key's hash is stored as `keyHash` and never returned by the API.
+
+## Dashboard accounts
+
+The dashboard is for people, so it signs in with an account instead of the admin key.
+
+- **Register** (`POST /auth/register`) with name, email, password (8–128 characters) and the team's **invite code**, the Lambda env var `LUMALENS_INVITE_CODE`. Without the env var, sign-ups are closed (403 `registration_closed`); a wrong code is 403 `invalid_invite`. Only people the owner gives the code to can sign up.
+- **Log in** (`POST /auth/login`) with email and password. A wrong password and an unknown email give the same 401 `invalid_credentials`, and both take the same time, so the API doesn't reveal which emails have accounts.
+- Both return a **session token** (`lls_<payload>.<signature>`, HMAC-SHA256, valid 12 hours). The dashboard keeps it in `sessionStorage` and sends it as `Authorization: Bearer`. `GET /auth/me` returns the signed-in user.
+- **Passwords** are stored only as a scrypt hash with a per-user salt, in `LumaLensUsers` (key: the lowercased email, so an email can have one account; a second sign-up is 409 `email_taken`).
+- The signing key is derived from `LUMALENS_ADMIN_KEY`, so **rotating the admin key signs everyone out**. There is no other revocation: tokens are stateless.
+- Every signed-in user is a team member with the same rights. Per-user roles and per-project access are [future work](docs/architecture.md#future-work).
 
 ## BugReport
 
@@ -76,7 +88,7 @@ Create bodies are strict: unknown fields and client-sent `id`/`projectId`/`creat
 
 ## Routes
 
-A missing or wrong key is 401 on every route. "Admin" routes are 403 with a project key.
+A missing or wrong key is 401 on every route except the two sign-in routes. "Admin" routes are 403 with a project key, and also accept a dashboard session.
 
 | Key | Method | Path | Success | Errors |
 |---|---|---|---|---|
@@ -91,6 +103,9 @@ A missing or wrong key is 401 on every route. "Admin" routes are 403 with a proj
 | Admin | `DELETE` | `/bugs/{id}` | 204, empty body | 404 |
 | Project | `POST` | `/bugs` | 201 item with the key's `projectId`; updates the project's `reportCount`, `lastReportAt`, `lastBuildVersion` | 400 `invalid_json` / `validation_failed`; 403 with the admin key (it names no project) |
 | Both | `PUT` | `/bugs/{id}` | 200 updated item | 400, 404 (also for a bug of another project) |
+| None | `POST` | `/auth/register` | 201 `{ user, token, expiresAt }` | 400, 403 `invalid_invite` / `registration_closed`, 409 `email_taken` |
+| None | `POST` | `/auth/login` | 200 `{ user, token, expiresAt }` | 400, 401 `invalid_credentials` |
+| Session | `GET` | `/auth/me` | 200 user | 401, 403 with a key |
 | Both | `POST` | `/uploads` | 201 `{ uploadUrl, key, contentType, expiresIn }` | 400, 404 (unknown bug, or another project's), 500 if `BUCKET_NAME` is unset |
 | Admin | `POST` | `/downloads` | 200 `{ downloadUrl, key, contentType, expiresIn }`: a presigned S3 GET (5 min) for the bug's `screenshot` or `log`; the S3 key comes from the bug, never from the request | 400, 404 (unknown bug, or no such file on it), 500 if `BUCKET_NAME` is unset |
 
@@ -114,6 +129,8 @@ Every response carries an `x-lumalens-instance` header: a short id made once per
 | `PROJECTS_TABLE_NAME` | `LumaLensProjects` | required by project routes and every project-key request |
 | `LUMALENS_ADMIN_KEY` | your generated admin key | required for admin routes (without it, nobody is admin). Set it in the console only. Replaces the old `LUMALENS_KEY`, which is no longer read |
 | `BUCKET_NAME` | `lumalens-shots-542230` | required by `POST /uploads` (500 + a CloudWatch error if unset) |
+| `USERS_TABLE_NAME` | `LumaLensUsers` | required by `/auth/register` and `/auth/login` |
+| `LUMALENS_INVITE_CODE` | a code you choose and give to teammates | needed to register dashboard accounts (without it, sign-ups are closed). Set it in the console only |
 
 Unknown routes return 404. Unexpected errors return 500 `{"error":"internal_error"}` and are logged to CloudWatch.
 
@@ -143,7 +160,7 @@ npm run dashboard      # web dashboard at http://localhost:5173 (dashboard/READM
 npm run deploy         # upload function.zip to lumalens-api (see Deploy, step 6)
 ```
 
-Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy, CRUD, CORS, restart and failure/recovery, and Unity end-to-end tests), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (WebGL template that reports "game won't load" before Unity starts, Week 14, see [its README](webgl-snippet/README.md)) and `dashboard/` (web dashboard for projects, bugs, screenshots, logs and editor vs build comparison, see [its README](dashboard/README.md)).
+Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy, CRUD, CORS, restart and failure/recovery, and Unity end-to-end tests), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (WebGL template that reports "game won't load" before Unity starts, Week 14, see [its README](webgl-snippet/README.md)) and `dashboard/` (web dashboard with a landing page, sign-up and log-in, projects, bugs, screenshots, logs and editor vs build comparison, see [its README](dashboard/README.md)).
 
 ## Deploy (AWS Academy sandbox)
 
@@ -189,7 +206,7 @@ Build in CloudShell (Node.js 20 is preinstalled), then create the function as La
 cd backend && npm ci && npm test && npm run build
 aws lambda create-function --function-name lumalens-api --runtime nodejs20.x \
   --architectures x86_64 --handler index.handler --role $R --timeout 10 \
-  --environment 'Variables={TABLE_NAME=LumaLensReports,PROJECTS_TABLE_NAME=LumaLensProjects}' \
+  --environment 'Variables={TABLE_NAME=LumaLensReports,PROJECTS_TABLE_NAME=LumaLensProjects,USERS_TABLE_NAME=LumaLensUsers}' \
   --zip-file fileb://dist/function.zip
 ```
 
@@ -302,7 +319,7 @@ Other evidence for the same requirements:
 
 | Requirement | Evidence |
 |---|---|
-| API tests | `npm run test:crud` (CRUD on projects and bugs, 401/403/404/409, key rotation), `--uploads`, `npm run test:cors`, `npm run test:unity-e2e`; 141 backend + 38 dashboard unit tests (`npm test` in `backend/` and `dashboard/`) |
+| API tests | `npm run test:crud` (CRUD on projects and bugs, 401/403/404/409, key rotation), `--uploads`, `npm run test:cors`, `npm run test:unity-e2e`; 157 backend + 47 dashboard unit tests (`npm test` in `backend/` and `dashboard/`) |
 | Security | Admin key only in the Lambda's environment; project keys are write-only, stored as a hash and rotatable (`test:crud` steps 9–14, 18–19); S3 Block Public Access and SSE-S3; no secrets in Git (`.gitignore` covers `.env*` and `docs/evidence/`) |
 | Monitoring | CloudWatch Logs `/aws/lambda/lumalens-api`: `cold_start` lines, request errors, the `F5` error above |
 

@@ -12,7 +12,7 @@
 // What it checks:
 //   1. Preflight (OPTIONS) for every route a browser calls: POST /bugs, POST /uploads and
 //      PUT /bugs/{id} with x-lumalens-key (game and loader snippet), GET /projects with
-//      x-lumalens-admin-key (dashboard). Each must allow the origin, the method and the headers.
+//      x-lumalens-admin-key (scripts), Authorization (dashboard session) and the sign-in route. Each must allow the origin, the method and the headers.
 //   2. Real responses carry access-control-allow-origin too, including a 401, so the page can
 //      read the error instead of seeing an opaque CORS failure.
 //   3. The S3 bucket's preflight for the presigned screenshot PUT (Content-Type: image/png).
@@ -122,6 +122,8 @@ async function main() {
   await checkPreflight('/uploads', 'POST', ['content-type', 'x-lumalens-key']);
   await checkPreflight('/bugs/00000000-0000-4000-8000-000000000000', 'PUT', ['content-type', 'x-lumalens-key']);
   await checkPreflight('/projects', 'GET', ['x-lumalens-admin-key']);
+  await checkPreflight('/projects', 'GET', ['authorization']);
+  await checkPreflight('/auth/login', 'POST', ['content-type']);
 
   log('');
   log('## 2. Real responses carry the CORS header');

@@ -13,6 +13,10 @@ info:
 
     A missing or wrong key is 401 on every route. If both headers are sent, only the admin key is checked.
 
+    Dashboard accounts: `POST /auth/register` (needs the team's invite code, `LUMALENS_INVITE_CODE`) and
+    `POST /auth/login` return a session token, sent as `Authorization: Bearer <token>`. It is valid for
+    12 hours and allows what the admin key allows, except creating bugs.
+
     Every response carries `x-lumalens-instance`: a short id made once per Lambda execution environment
     (at cold start). Two responses with different ids came from different environments.
 servers:
@@ -28,7 +32,10 @@ servers:
         default: your-api-id
 security:
   - AdminKey: []
+  - Session: []
 tags:
+  - name: accounts
+    description: Dashboard accounts and sessions
   - name: projects
     description: Projects and their keys (admin key)
   - name: bugs
@@ -36,6 +43,89 @@ tags:
   - name: uploads
     description: Presigned S3 upload URLs for screenshots and logs
 paths:
+  /auth/register:
+    post:
+      tags: [accounts]
+      operationId: register
+      summary: Create a dashboard account with the team's invite code
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Account created, signed in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: '`invalid_invite`, or `registration_closed` when LUMALENS_INVITE_CODE is not set'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: '`email_taken`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/login:
+    post:
+      tags: [accounts]
+      operationId: login
+      summary: Sign in with email and password
+      description: An unknown email and a wrong password both answer 401 `invalid_credentials`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: '`invalid_credentials`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /auth/me:
+    get:
+      tags: [accounts]
+      operationId: me
+      summary: The signed-in user (session only; 403 with a key)
+      security:
+        - Session: []
+      responses:
+        '200':
+          description: The user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /projects:
     post:
       tags: [projects]
@@ -421,6 +511,10 @@ paths:
           $ref: '#/components/responses/InternalError'
 components:
   securitySchemes:
+    Session:
+      type: http
+      scheme: bearer
+      description: Session token (`lls_…`) from POST /auth/login or /auth/register, valid for 12 hours.
     AdminKey:
       type: apiKey
       in: header
@@ -471,6 +565,38 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required: [name, email, password, inviteCode]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 8, maxLength: 128 }
+        inviteCode: { type: string, minLength: 1, maxLength: 200 }
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 1, maxLength: 128 }
+    User:
+      type: object
+      required: [id, email, name]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        name: { type: string }
+        createdAt: { type: string, format: date-time }
+    SessionResponse:
+      type: object
+      required: [user, token, expiresAt]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        token: { type: string, description: 'Send as `Authorization: Bearer <token>`' }
+        expiresAt: { type: string, format: date-time }
     Severity:
       type: string
       enum: [low, medium, high, crash]

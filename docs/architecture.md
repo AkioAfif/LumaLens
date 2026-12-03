@@ -10,7 +10,7 @@ flowchart LR
         ADMIN["Developer: curl / scripts<br/>(admin key)"]
         UNITY["Unity client<br/>editor + builds"]
         WEBGL["WebGL loader snippet<br/>(in the page, before Unity)"]
-        DASH["Web dashboard<br/>(browser, admin key)"]
+        DASH["Web dashboard<br/>(browser, signed-in account)"]
     end
 
     subgraph AWS["AWS us-east-1"]
@@ -18,6 +18,7 @@ flowchart LR
         LAMBDA["Lambda<br/>lumalens-api<br/>(Node.js 20, LabRole)"]
         REPORTS[("DynamoDB<br/>LumaLensReports<br/>+ GSI byProject")]
         PROJECTS[("DynamoDB<br/>LumaLensProjects")]
+        USERS[("DynamoDB<br/>LumaLensUsers")]
         CFN["CloudFormation<br/>lumalens-table, lumalens-bucket"]
         CW["CloudWatch Logs"]
         S3[("S3<br/>lumalens-shots-542230<br/>(private, SSE-S3)")]
@@ -26,13 +27,15 @@ flowchart LR
     ADMIN -->|HTTPS + x-lumalens-admin-key| URL
     UNITY -->|HTTPS + x-lumalens-key| URL
     WEBGL -->|HTTPS + x-lumalens-key| URL
-    DASH -->|HTTPS + x-lumalens-admin-key| URL
+    DASH -->|HTTPS + Authorization: Bearer session| URL
     URL -->|invoke| LAMBDA
     CFN -->|creates, as LabRole| REPORTS
     CFN -->|creates, as LabRole| PROJECTS
+    CFN -->|creates, as LabRole| USERS
     CFN -->|creates, as LabRole| S3
     LAMBDA -->|Put/Get/Query/Update/DeleteItem| REPORTS
     LAMBDA -->|Put/Get/Scan/Update/DeleteItem| PROJECTS
+    LAMBDA -->|Put/GetItem: register, log in| USERS
     LAMBDA -->|console.log / console.error| CW
     LAMBDA -->|presign PutObject URL (POST /uploads)<br/>presign GetObject URL (POST /downloads)| S3
     UNITY -->|PUT screenshot / log<br/>to presigned URL| S3
@@ -43,7 +46,7 @@ Every line exists today. Week 12 delivered the API, Week 13 the S3 uploads, proj
 
 ## Deployed vs intended front door
 
-The intended front door is an **API Gateway HTTP API**: payload format 2.0, the 13 routes below (or one `$default` proxy route), stage throttling of 10 req/s with a burst of 20. The AWS Academy Cloud Foundations sandbox this project is deployed in denies `apigateway:POST`, for the sandbox user and for LabRole alike, so the deployed system uses a **Lambda Function URL** instead.
+The intended front door is an **API Gateway HTTP API**: payload format 2.0, the 16 routes below (or one `$default` proxy route), stage throttling of 10 req/s with a burst of 20. The AWS Academy Cloud Foundations sandbox this project is deployed in denies `apigateway:POST`, for the sandbox user and for LabRole alike, so the deployed system uses a **Lambda Function URL** instead.
 
 Both deliver the same payload format 2.0 event, and the handler routes on `rawPath` and `requestContext.http.method` (named stages are stripped), so the code is identical behind either. See [Future work](#future-work) for what the switch would add.
 
@@ -57,6 +60,7 @@ There are two kinds of key (design: [`design-projects.md`](design-projects.md)):
 |---|---|---|---|
 | **Admin key** | `x-lumalens-admin-key` | The developer. Lambda env var `LUMALENS_ADMIN_KEY` | Everything |
 | **Project key** `llk_<projectId>.<secret>` | `x-lumalens-key` | Shipped in game builds and the WebGL page | **Write-only** for its own project |
+| **Session** `lls_<payload>.<sig>` | `Authorization: Bearer` | A team member signed in to the dashboard | Same as the admin key, except creating bugs. 12 hours |
 
 A project key is checked by loading its project and comparing `sha256(secret)` with the stored `keyHash` in constant time. Only the hash is stored, and the full key is shown once. Rotating a key (`POST /projects/{id}/key`) stops the old one at once.
 
@@ -69,6 +73,10 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
 | `PUT /bugs/{id}` | ✓ (status, severity, description, keys) | ✓, only `screenshotKey` / `logKey`, own project only |
 | `GET/DELETE /bugs/{id}` | ✓ | 403 |
 | `POST /downloads` | ✓ (presigned GET for a bug's screenshot or log) | 403 |
+| `POST /auth/register`, `POST /auth/login` | no key needed (register needs the invite code) | no key needed |
+| `GET /auth/me` | 403 (session only) | 403 |
+
+**Dashboard accounts.** A person registers with the team's invite code (`LUMALENS_INVITE_CODE`) and logs in with email and password. The password is stored only as a scrypt hash (per-user salt) in `LumaLensUsers`, keyed by the lowercased email. Login answers the same 401 for an unknown email and a wrong password, and runs scrypt in both cases. The session token is stateless: HMAC-SHA256 over `{ sub, email, name, exp }`, with a key derived from `LUMALENS_ADMIN_KEY`, valid 12 hours. Rotating the admin key therefore signs every session out. The rows on the right of this table say what a session may do: the same as the admin key, except `POST /bugs` and `GET /auth/me`.
 
 ## Request / data flow
 
@@ -77,6 +85,7 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
 3. The Lambda resolves the caller:
    - With the admin header, a constant-time compare against `LUMALENS_ADMIN_KEY`.
    - Otherwise, the project key, looked up in `LumaLensProjects`.
+   - Otherwise, `Authorization: Bearer <session>`, checked by its signature and expiry (no database read).
 
    A missing or wrong key is 401. A project key on a route outside its list is 403.
 4. The Lambda routes on method and path, validates the body with zod (strict: unknown keys are rejected), and calls DynamoDB through `DynamoDBDocumentClient`. Table names come from `TABLE_NAME` and `PROJECTS_TABLE_NAME`.
@@ -99,7 +108,7 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
   - Runs in the web page before Unity starts, and reports "the game won't load" failures with `fetch()`: wrong `Content-Encoding`, missing build files, `createUnityInstance` rejecting.
   - Each broken build sends one report.
 - **Web dashboard** ([`dashboard/`](../dashboard/README.md)):
-  - A React (Vite) app in the browser, with the admin key: projects, each project's bugs with filters, a bug's details with its screenshot and log (through `POST /downloads`), status changes, and an editor vs build `envSnapshot` comparison.
+  - A React (Vite) app in the browser: a landing page, sign-up and log-in, then projects, each project's bugs with filters, a bug's details with its screenshot and log (through `POST /downloads`), status changes, and an editor vs build `envSnapshot` comparison.
 
 ## S3 bucket
 
@@ -149,6 +158,11 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
     },
     {
       "Effect": "Allow",
+      "Action": ["dynamodb:PutItem", "dynamodb:GetItem"],
+      "Resource": "arn:aws:dynamodb:us-east-1:<account-id>:table/LumaLensUsers"
+    },
+    {
+      "Effect": "Allow",
       "Action": ["s3:PutObject", "s3:GetObject"],
       "Resource": [
         "arn:aws:s3:::lumalens-shots-542230/screenshots/*",
@@ -188,7 +202,7 @@ What the deployed system leaves out, and what we would do next. The **priority o
 - **A place for authorizers:** a Lambda authorizer or a JWT authorizer (see 2), checked before the Lambda runs and cached.
 
 **Migration cost: low, with no code change.**
-1. Create an HTTP API with a Lambda proxy integration (payload format 2.0) and either the 13 routes or one `$default` route.
+1. Create an HTTP API with a Lambda proxy integration (payload format 2.0) and either the 16 routes or one `$default` route.
 2. Move the CORS settings from the Function URL to the API's CORS config.
 3. Set the stage throttling.
 4. Point clients at the new URL (`LumaLensConfig.apiUrl`, the WebGL template variable, and the scripts' `LUMALENS_API_URL`), then delete the Function URL.
@@ -219,7 +233,7 @@ Next steps, from cheap to strong:
 | **Pagination** | `GET /projects/{id}/bugs` returns at most 500 reports, with no way to get the rest (`GET /projects` lists all projects) | Return `nextToken` (from `LastEvaluatedKey`) and accept it back; let the client pick `limit` |
 | **Files left behind** | `DELETE /bugs/{id}` deletes the item but **not** its screenshot and log in S3 | Delete both objects in the same request (`s3:DeleteObject` on the two prefixes), or clean up from a DynamoDB Stream |
 | **Data retention** | Logs expire after 30 days, but **screenshots and report items are kept forever** | A DynamoDB TTL attribute (`expiresAt`, for example 90 days, per project), and a lifecycle rule on `screenshots/` matching it |
-| **Dashboard login** | The dashboard (done) asks for the admin key and keeps it in the browser's session storage | Per-user login (Authentication, step 4) |
+| **Dashboard accounts** | Email + password accounts with an invite code (done). Every account has the same rights; sessions can't be revoked one by one; there is no login rate limit and no password reset | Roles and per-project access; a session table for revocation; a failed-login counter per email (like the per-project rate limit); or Cognito (Authentication, step 4) |
 | **Offline retry** | A report or upload that fails (no network, API down) is dropped | A small queue on disk in the Unity client (`Application.persistentDataPath`), retried at the next start, with an age limit |
 | **WebGL builds** | No log tail on WebGL (no log file in the browser). On Direct3D 12, screenshots are rendered from the cameras and miss Screen Space - Overlay UI | Capture the browser console as the "log" on WebGL; revisit Unity's screen capture on Direct3D 12 in later Unity versions |
 | **CORS origin** | `*` for the course | Narrow the Function URL and the bucket to the real itch.io CDN origin (the procedure is in lab guide Step 3; `npm run test:cors -- --blocked-origin` checks it) |
