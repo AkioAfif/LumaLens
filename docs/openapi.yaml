@@ -12,6 +12,9 @@ info:
       (S3 keys only). Any other route returns 403 `forbidden`. A bug of another project is reported as 404.
 
     A missing or wrong key is 401 on every route. If both headers are sent, only the admin key is checked.
+
+    Every response carries `x-lumalens-instance`: a short id made once per Lambda execution environment
+    (at cold start). Two responses with different ids came from different environments.
 servers:
   - url: https://{urlId}.lambda-url.us-east-1.on.aws
     description: Lambda Function URL (deployed in the AWS Academy sandbox)
