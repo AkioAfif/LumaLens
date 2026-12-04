@@ -72,3 +72,17 @@ export interface DownloadTicket {
   contentType: string;
   expiresIn: number;
 }
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  createdAt?: string;
+}
+
+/** What POST /auth/login and /auth/register return. */
+export interface SessionResponse {
+  user: User;
+  token: string;
+  expiresAt: string;
+}

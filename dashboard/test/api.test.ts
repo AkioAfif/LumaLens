@@ -16,15 +16,16 @@ function fakeFetch(status: number, body?: unknown) {
   return { calls, impl };
 }
 
-const config = { apiUrl: 'https://api.example.test/ ', adminKey: ' admin-secret ' };
+const config = { apiUrl: 'https://api.example.test/ ', token: 'lls_session.token' };
 
 describe('createApi', () => {
-  it('sends the trimmed admin key, never a project key, to the trimmed base URL', async () => {
+  it('sends the session as a Bearer token, never a key, to the trimmed base URL', async () => {
     const { calls, impl } = fakeFetch(200, { items: [], count: 0 });
     await createApi(config, impl).listProjects();
     expect(calls[0]!.url).toBe('https://api.example.test/projects');
     const headers = calls[0]!.init.headers as Record<string, string>;
-    expect(headers['x-lumalens-admin-key']).toBe('admin-secret');
+    expect(headers.authorization).toBe('Bearer lls_session.token');
+    expect(headers['x-lumalens-admin-key']).toBeUndefined();
     expect(headers['x-lumalens-key']).toBeUndefined();
     expect(headers['content-type']).toBeUndefined();
   });
@@ -64,8 +65,11 @@ describe('createApi', () => {
   });
 
   it.each([
-    [401, { error: 'unauthorized' }, /admin key was rejected/],
-    [403, { error: 'forbidden' }, /needs the admin key/],
+    [401, { error: 'unauthorized' }, /log in again/],
+    [401, { error: 'invalid_credentials' }, /Wrong email or password/],
+    [403, { error: 'forbidden' }, /may not do that/],
+    [403, { error: 'invalid_invite' }, /invite code/],
+    [409, { error: 'email_taken' }, /already an account/],
     [404, { error: 'not_found' }, /Not found/],
     [409, { error: 'project_not_empty' }, /Delete them first/],
     [500, { error: 'internal_error' }, /CloudWatch/],
@@ -90,6 +94,28 @@ describe('createApi', () => {
     const err = (await createApi(config, impl).listProjects().catch((e: unknown) => e)) as ApiError;
     expect(err.status).toBe(502);
     expect(err.code).toBe('');
+  });
+});
+
+describe('accounts', () => {
+  it('logs in without any auth header and returns the session', async () => {
+    const session = { user: { id: 'u', email: 'a@b.c', name: 'A' }, token: 'lls_x.y', expiresAt: '2026-12-04T00:00:00.000Z' };
+    const { calls, impl } = fakeFetch(200, session);
+    const res = await createApi({ apiUrl: 'https://api.example.test' }, impl).login({ email: 'a@b.c', password: 'pw' });
+    expect(res).toEqual(session);
+    expect(calls[0]!.url).toBe('https://api.example.test/auth/login');
+    expect((calls[0]!.init.headers as Record<string, string>).authorization).toBeUndefined();
+  });
+
+  it('signs out on a 401 with a session, but not for a failed login', async () => {
+    let signedOut = 0;
+    const onUnauthorized = () => { signedOut += 1; };
+    const expired = fakeFetch(401, { error: 'unauthorized' });
+    await createApi({ ...config, onUnauthorized }, expired.impl).listProjects().catch(() => {});
+    expect(signedOut).toBe(1);
+    const wrong = fakeFetch(401, { error: 'invalid_credentials' });
+    await createApi({ apiUrl: 'https://api.example.test', onUnauthorized }, wrong.impl).login({ email: 'a@b.c', password: 'x' }).catch(() => {});
+    expect(signedOut).toBe(1);
   });
 });
 

@@ -140,3 +140,24 @@ export type BugReport = BugReportCreate & {
   createdAt: string;
   updatedAt: string;
 };
+
+// ---- Accounts ------------------------------------------------------------
+
+const email = z.string().trim().toLowerCase().max(254).pipe(z.email());
+const password = z.string().min(8).max(128);
+
+/** POST /auth/register body. The invite code is LUMALENS_INVITE_CODE, shared by the team owner. Strict. */
+export const RegisterRequest = z.strictObject({
+  name: z.string().trim().min(1).max(60),
+  email,
+  password,
+  inviteCode: z.string().min(1).max(200),
+});
+export type RegisterRequest = z.infer<typeof RegisterRequest>;
+
+/** POST /auth/login body. Strict. */
+export const LoginRequest = z.strictObject({
+  email,
+  password: z.string().min(1).max(128),
+});
+export type LoginRequest = z.infer<typeof LoginRequest>;

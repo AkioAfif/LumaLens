@@ -13,11 +13,20 @@ import {
   type QueryCommandInput,
 } from '@aws-sdk/lib-dynamodb';
 import type { ZodType } from 'zod';
-import { authenticate, generateProjectKey, projectKeyMayCall, type Caller } from './auth.js';
+import { authenticate, generateProjectKey, projectKeyMayCall, safeEqual, type Caller } from './auth.js';
+import {
+  dummyPasswordHash,
+  hashPassword,
+  issueSession,
+  publicUser,
+  verifyPassword,
+  type UserRecord,
+} from './users.js';
 import {
   badRequest,
   conflict,
   created,
+  error as apiError,
   forbidden,
   internalError,
   noContent,
@@ -34,6 +43,8 @@ import {
   ProjectCreate,
   ProjectUpdate,
   DownloadRequest,
+  LoginRequest,
+  RegisterRequest,
   UploadRequest,
   type ProjectRecord,
   type UploadKind,
@@ -88,6 +99,12 @@ const tableName = (): string => {
 const projectsTableName = (): string => {
   const name = process.env.PROJECTS_TABLE_NAME;
   if (!name) throw new Error('PROJECTS_TABLE_NAME env var is not set');
+  return name;
+};
+
+const usersTableName = (): string => {
+  const name = process.env.USERS_TABLE_NAME;
+  if (!name) throw new Error('USERS_TABLE_NAME env var is not set');
   return name;
 };
 
@@ -493,6 +510,68 @@ async function createDownload({ bugId, kind }: DownloadRequest): Promise<HttpRes
   return ok({ downloadUrl, key, contentType: UPLOAD_TARGETS[kind].contentType, expiresIn: UPLOAD_URL_TTL });
 }
 
+// ---- Accounts ------------------------------------------------------------
+
+/**
+ * POST /auth/register (no key). Needs the team's invite code (LUMALENS_INVITE_CODE): without it
+ * configured, registration is closed. The email is the table's key, so a second account with the
+ * same email fails the conditional put (409).
+ */
+async function register(input: RegisterRequest): Promise<HttpResponse> {
+  const invite = process.env.LUMALENS_INVITE_CODE;
+  if (!invite) return apiError(403, 'registration_closed');
+  if (!safeEqual(input.inviteCode, invite)) return apiError(403, 'invalid_invite');
+
+  const user: UserRecord = {
+    email: input.email,
+    id: randomUUID(),
+    name: input.name,
+    passwordHash: await hashPassword(input.password),
+    createdAt: new Date().toISOString(),
+  };
+  const session = issueSession(publicUser(user));
+  if (!session) {
+    console.error('LUMALENS_ADMIN_KEY env var is not set; cannot sign sessions');
+    return internalError();
+  }
+  try {
+    await ddb.send(new PutCommand({
+      TableName: usersTableName(),
+      Item: user,
+      ConditionExpression: 'attribute_not_exists(email)',
+    }));
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) return conflict('email_taken');
+    throw err;
+  }
+  console.log(JSON.stringify({ event: 'user_registered', userId: user.id }));
+  return created({ user: publicUser(user), ...session });
+}
+
+/**
+ * POST /auth/login (no key). An unknown email and a wrong password both answer 401
+ * invalid_credentials, and both run scrypt, so the answer doesn't tell which emails exist.
+ */
+async function login(input: LoginRequest): Promise<HttpResponse> {
+  const res = await ddb.send(new GetCommand({
+    TableName: usersTableName(),
+    Key: { email: input.email },
+    ConsistentRead: true,
+  }));
+  const user = res.Item as UserRecord | undefined;
+  const passwordOk = await verifyPassword(input.password, user?.passwordHash ?? await dummyPasswordHash());
+  if (!user || !passwordOk) {
+    console.log(JSON.stringify({ event: 'login_failed' }));
+    return apiError(401, 'invalid_credentials');
+  }
+  const session = issueSession(publicUser(user));
+  if (!session) {
+    console.error('LUMALENS_ADMIN_KEY env var is not set; cannot sign sessions');
+    return internalError();
+  }
+  return ok({ user: publicUser(user), ...session });
+}
+
 // ---- Router --------------------------------------------------------------
 
 async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse> {
@@ -501,6 +580,11 @@ async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse>
 
   // A project key is write-only: any route outside its short list is 403, before parsing.
   if (caller.kind === 'project' && !projectKeyMayCall(method, path)) return forbidden();
+
+  if (path === '/auth/me') {
+    if (method !== 'GET') return notFound();
+    return caller.kind === 'user' ? ok(caller.user) : forbidden();
+  }
 
   if (path === '/bugs') {
     // Only a project key can create a bug: the key is what says which project it belongs to.
@@ -560,7 +644,7 @@ async function route(event: HttpApiEvent, caller: Caller): Promise<HttpResponse>
     const id = decodeURIComponent(match[1]);
     if (method === 'GET') return getBug(id);
     if (method === 'PUT') {
-      if (caller.kind === 'admin') return updateBug(id, validate(BugReportUpdate, parseBody(event)));
+      if (caller.kind !== 'project') return updateBug(id, validate(BugReportUpdate, parseBody(event)));
       const changes = validate(BugAttachmentUpdate, parseBody(event));
       const issues = attachmentKeyIssues(changes, caller.project.id, id);
       if (issues.length > 0) throw new ValidationFailed(issues);
@@ -578,6 +662,12 @@ export async function handler(event: HttpApiEvent): Promise<HttpResponse> {
 
 async function handle(event: HttpApiEvent): Promise<HttpResponse> {
   try {
+    // Signing up and in are the only routes without a key or session.
+    const method = (event.requestContext?.http?.method ?? 'GET').toUpperCase();
+    const path = routePath(event);
+    if (method === 'POST' && path === '/auth/register') return await register(validate(RegisterRequest, parseBody(event)));
+    if (method === 'POST' && path === '/auth/login') return await login(validate(LoginRequest, parseBody(event)));
+
     const caller = await authenticate(event.headers, loadProject);
     if (!caller) return unauthorized();
     return await route(event, caller);

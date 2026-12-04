@@ -1,6 +1,6 @@
 # Source for docs/architecture.png (AWS Diagram-as-Code: https://github.com/awslabs/diagram-as-code)
 # Regenerate: awsdac docs/architecture.dac.yaml -o docs/architecture.png
-# State after Week 14 (as built): the Unity client, the WebGL loader snippet and the web dashboard all exist, and there are two tables.
+# State after Week 14 (as built): the Unity client, the WebGL loader snippet and the web dashboard all exist, and there are three tables.
 # Left to right: clients -> Function URL + Lambda -> storage, so arrows enter icons from the side, clear of the labels.
 # The clients' direct PUT/GET to S3 (presigned URLs) are left out here to keep the PNG readable (see the mermaid diagram).
 # Deployed in the AWS Academy sandbox, which blocks API Gateway: clients reach the Lambda through its Function URL.
@@ -37,7 +37,7 @@ Diagram:
     DashboardClient:
       Type: AWS::Diagram::Resource
       Preset: User
-      Title: "Web dashboard (admin key)"
+      Title: "Web dashboard (signed-in account)"
     AWSCloud:
       Type: AWS::Diagram::Cloud
       Preset: AWSCloudNoLogo
@@ -59,6 +59,7 @@ Diagram:
       Children:
         - ProjectsTable
         - ReportsTable
+        - UsersTable
         - Logs
         - Bucket
     ProjectsTable:
@@ -67,6 +68,9 @@ Diagram:
     ReportsTable:
       Type: AWS::DynamoDB::Table
       Title: "LumaLensReports + GSI byProject"
+    UsersTable:
+      Type: AWS::DynamoDB::Table
+      Title: "LumaLensUsers (dashboard accounts)"
     Logs:
       Type: AWS::Logs::LogGroup
       Title: "CloudWatch Logs"
@@ -112,6 +116,13 @@ Diagram:
     - Source: Lambda
       SourcePosition: E
       Target: ReportsTable
+      TargetPosition: W
+      Type: orthogonal
+      TargetArrowHead:
+        Type: Open
+    - Source: Lambda
+      SourcePosition: E
+      Target: UsersTable
       TargetPosition: W
       Type: orthogonal
       TargetArrowHead:
