@@ -21,7 +21,7 @@ info:
     (at cold start). Two responses with different ids came from different environments.
 servers:
   - url: https://{urlId}.lambda-url.us-east-1.on.aws
-    description: Lambda Function URL (deployed in the AWS Academy sandbox)
+    description: Lambda Function URL (deployed in the AWS Academy Learner Lab)
     variables:
       urlId:
         default: your-function-url-id

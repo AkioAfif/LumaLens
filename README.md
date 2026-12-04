@@ -18,7 +18,7 @@ More detail: [docs/architecture.md](docs/architecture.md) · API contract: [docs
 
 ### Why a Function URL instead of API Gateway
 
-The design targets **API Gateway HTTP API** in front of the Lambda. The AWS Academy **Cloud Foundations sandbox** used for this project blocks it: `apigateway:POST` is denied both for the sandbox user and for LabRole. It also denies `dynamodb:CreateTable` for the user, although CloudFormation running as LabRole can create the table.
+The design targets **API Gateway HTTP API** in front of the Lambda. AWS Academy blocks it: `apigateway:POST` is denied both for the lab user and for LabRole, in the **Cloud Foundations sandbox** (checked 26 Nov 2026) and in the **Learner Lab** the final version is deployed in (`apigatewayv2:CreateApi` → `AccessDeniedException`, checked 4 Dec 2026). It also denies `dynamodb:CreateTable` for the user, although CloudFormation running as LabRole can create the table.
 
 A **Lambda Function URL** sends the same payload format 2.0 event (`rawPath`, `requestContext.http.method`, headers, query string) that an HTTP API would, so the handler runs unchanged behind either. What the Function URL lacks is API Gateway's stage throttling. The API key check still applies, and the Lambda's 10 s timeout caps runaway calls. Moving to API Gateway later only means creating the HTTP API with the routes below (see [Intended: API Gateway](#intended-api-gateway-http-api)). No code changes.
 
@@ -162,14 +162,14 @@ npm run deploy         # upload function.zip to lumalens-api (see Deploy, step 6
 
 Repo layout: `backend/` (Lambda source, tests, build script), `infra/` (CloudFormation templates for the table and the bucket), `docs/` (architecture, OpenAPI, design brief, lab guide), `scripts/` (deploy, CRUD, CORS, restart and failure/recovery, and Unity end-to-end tests), `unity-client/` (Unity package that sends reports, Week 13, see [its README](unity-client/README.md)) and `webgl-snippet/` (WebGL template that reports "game won't load" before Unity starts, Week 14, see [its README](webgl-snippet/README.md)) and `dashboard/` (web dashboard with a landing page, sign-up and log-in, projects, bugs, screenshots, logs and editor vs build comparison, see [its README](dashboard/README.md)).
 
-## Deploy (AWS Academy sandbox)
+## Deploy (AWS Academy Learner Lab)
 
-Everything goes in **us-east-1**, in the Cloud Foundations course → Modules → Sandbox → **Sandbox Lingkungan Hidup**. Step-by-step with screenshots to take: [docs/lab-guide.md](docs/lab-guide.md).
+Everything goes in **us-east-1**, in **AWS Academy Learner Lab** → Modules → Launch AWS Academy Learner Lab → **Start Lab**. The same steps also work in the Cloud Foundations sandbox, where Weeks 12–13 were deployed. Step-by-step with screenshots to take: [docs/lab-guide.md](docs/lab-guide.md).
 
-- The sandbox **deletes every resource when the session ends** (180-minute timer), so deploy and test in one session.
+- **Deploy, test and record in one session.** Lab credentials expire with the session, and in our runs the resources were gone by a later session (4 Dec 2026), so expect to redeploy. Still [clean up](#8-cleanup-end-of-the-session) yourself: what is left running uses the lab's credit.
 - You can't create IAM roles: anything that needs a role uses the existing **LabRole**.
 - Everything is serverless and on-demand (no NAT Gateway), so the budget only pays for actual requests.
-- Run the AWS CLI from **CloudShell** in the console (it already has the sandbox credentials). The built-in terminal on the sandbox page has none.
+- Run the AWS CLI from **CloudShell** in the console (it already has the lab credentials), or from your PC after copying **AWS Details → AWS CLI** into `~/.aws/credentials` (refresh it every session). The built-in terminal on the lab page has no usable CLI.
 
 ### 0. Before the session
 
@@ -186,7 +186,7 @@ Keep the generated key out of the repo. Project keys are made by the API later (
 
 ### 1. DynamoDB tables (CloudFormation as LabRole)
 
-The sandbox user can't call `dynamodb:CreateTable`, so create the tables with CloudFormation running as LabRole. In CloudShell:
+The sandbox user can't call `dynamodb:CreateTable` (and IAM roles can't be created anywhere in AWS Academy), so create the tables with CloudFormation running as LabRole. In CloudShell:
 
 ```bash
 git clone https://github.com/AkioAfif/LumaLens.git && cd LumaLens
@@ -297,7 +297,7 @@ Or locally with `npm run deploy`, after putting the session's AWS CLI credential
 
 ### 7. Verification: persistence after restart, and failure/recovery
 
-Run from **CloudShell** in the cloned repo (it already has the AWS CLI and the sandbox credentials), after `git pull` and a redeploy (step 6). Type the admin key instead of pasting it into a command, so it stays out of the shell history:
+Run from **CloudShell** in the cloned repo (it already has the AWS CLI and the lab credentials), after `git pull` and a redeploy (step 6). Type the admin key instead of pasting it into a command, so it stays out of the shell history:
 
 ```bash
 read -rs LUMALENS_ADMIN_KEY && export LUMALENS_ADMIN_KEY
@@ -325,7 +325,7 @@ Other evidence for the same requirements:
 
 ### 8. Cleanup (end of the session)
 
-The sandbox deletes everything when the session ends, but clean up yourself before submitting so nothing keeps running. In CloudShell:
+Clean up yourself before submitting, so nothing keeps running or using the lab's credit. In CloudShell:
 
 ```bash
 aws lambda delete-function-url-config --function-name lumalens-api

@@ -2,7 +2,7 @@
 // failure/recovery scenario (S3 configuration lost → 500 + CloudWatch error → restored → works).
 // Saves the transcript as evidence.
 //
-// Needs, besides the two env vars of test-crud.mjs, the AWS CLI with the sandbox's credentials:
+// Needs, besides the two env vars of test-crud.mjs, the AWS CLI with the lab's credentials:
 // easiest from CloudShell (Node.js 20 and the CLI are preinstalled), in the cloned repo:
 //   read -rs LUMALENS_ADMIN_KEY && export LUMALENS_ADMIN_KEY   # typed, so it stays out of the history
 //   export LUMALENS_API_URL=https://<url-id>.lambda-url.us-east-1.on.aws
@@ -167,7 +167,7 @@ try {
   original = getConfig();
 } catch (err) {
   console.error(`Could not read the Lambda configuration with the AWS CLI: ${err.stderr || err.message}`);
-  console.error('Run this from CloudShell, or put the sandbox session credentials in ~/.aws/credentials.');
+  console.error('Run this from CloudShell, or put the lab session credentials in ~/.aws/credentials.');
   process.exit(2);
 }
 const originalVars = original.Environment?.Variables ?? {};
