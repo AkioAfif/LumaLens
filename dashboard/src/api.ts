@@ -78,6 +78,8 @@ export function createApi(config: ApiConfig, fetchImpl: Fetch = (...args) => fet
   const enc = encodeURIComponent;
 
   return {
+    /** The API base URL without a trailing slash, as the game's LumaLensConfig needs it. */
+    apiUrl: base,
     register: (input: { name: string; email: string; password: string; inviteCode: string }) =>
       request<SessionResponse>('POST', '/auth/register', input),
     login: (input: { email: string; password: string }) => request<SessionResponse>('POST', '/auth/login', input),

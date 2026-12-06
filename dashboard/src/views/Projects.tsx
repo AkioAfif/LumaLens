@@ -9,7 +9,7 @@ import { ENGINES, type Engine } from '../types';
 export function Projects({ api }: { api: Api }) {
   const projects = useAsync(() => api.listProjects(), [api]);
   const [creating, setCreating] = useState(false);
-  const [newKey, setNewKey] = useState<{ name: string; key: string }>();
+  const [newKey, setNewKey] = useState<{ name: string; key: string; engine: Engine }>();
 
   return (
     <main>
@@ -21,7 +21,7 @@ export function Projects({ api }: { api: Api }) {
       {newKey && (
         <section className="card">
           <h2>Created “{newKey.name}”</h2>
-          <KeyReveal projectKey={newKey.key} onDone={() => setNewKey(undefined)} />
+          <KeyReveal projectKey={newKey.key} apiUrl={api.apiUrl} engine={newKey.engine} onDone={() => setNewKey(undefined)} />
         </section>
       )}
 
@@ -29,9 +29,9 @@ export function Projects({ api }: { api: Api }) {
         <CreateProject
           api={api}
           onCancel={() => setCreating(false)}
-          onCreated={(name, key) => {
+          onCreated={(name, key, engine) => {
             setCreating(false);
-            setNewKey({ name, key });
+            setNewKey({ name, key, engine });
             projects.reload();
           }}
         />
@@ -40,7 +40,7 @@ export function Projects({ api }: { api: Api }) {
       {projects.loading && !projects.data && <Loading what="Loading projects" />}
       {projects.error && <ErrorBox message={projects.error} onRetry={projects.reload} />}
       {projects.data && projects.data.items.length === 0 && (
-        <p className="empty">No projects yet. Create one, then paste its key into your game's LumaLensConfig.</p>
+        <p className="empty">No projects yet. Create one and the dashboard shows its key with the steps to add LumaLens to your game.</p>
       )}
       {projects.data && projects.data.items.length > 0 && (
         <table className="list">
@@ -78,7 +78,7 @@ export function Projects({ api }: { api: Api }) {
 function CreateProject({ api, onCancel, onCreated }: {
   api: Api;
   onCancel: () => void;
-  onCreated: (name: string, key: string) => void;
+  onCreated: (name: string, key: string, engine: Engine) => void;
 }) {
   const [name, setName] = useState('');
   const [engine, setEngine] = useState<Engine>('unity');
@@ -100,7 +100,7 @@ function CreateProject({ api, onCancel, onCreated }: {
         engine,
         ...(description.trim() ? { description: description.trim() } : {}),
       });
-      onCreated(res.project.name, res.projectKey);
+      onCreated(res.project.name, res.projectKey, res.project.engine);
     } catch (err) {
       setError(errorText(err));
     } finally {

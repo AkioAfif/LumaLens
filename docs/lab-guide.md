@@ -1,16 +1,16 @@
-# LumaLens — sandbox deploy guide (steps 0–10)
+# LumaLens — AWS Academy deploy guide (steps 0–10)
 
-Step-by-step walkthrough for deploying LumaLens in the **AWS Academy Cloud Foundations sandbox** and testing it. Everything goes in **us-east-1**. The evidence in `docs/evidence/` from 26 Nov 2026 was produced with the earlier single-key version (`LUMALENS_KEY`); this guide now describes the version with **projects**: an admin key for you, and a project key per game (see [README → Projects and keys](../README.md#projects-and-keys)).
+Step-by-step walkthrough for deploying LumaLens in **AWS Academy Learner Lab** (final version, Week 14) and testing it. Weeks 12–13 used the Cloud Foundations sandbox; the steps are the same. Everything goes in **us-east-1**. The evidence in `docs/evidence/` from 26 Nov 2026 was produced with the earlier single-key version (`LUMALENS_KEY`); this guide now describes the version with **projects**: an admin key for you, and a project key per game (see [README → Projects and keys](../README.md#projects-and-keys)).
 
 Screenshots marked **📸** go in `docs/evidence/`. Each one should show the region (top-right of the console).
 
-> **What the sandbox allows.** Tested on 26 Nov 2026:
+> **What the lab allows.** Tested in the sandbox on 26 Nov 2026 and in Learner Lab on 4 Dec 2026:
 > - Lambda (as LabRole), Lambda Function URLs, S3, CloudWatch and CloudFormation work. Creating the bucket **via CloudFormation as LabRole** and **presigned PUTs signed by LabRole** both work (verified 26 Nov 2026, see Step 5).
-> - **API Gateway is denied**, even for LabRole. That's why the API is exposed through a Function URL.
+> - **API Gateway is denied**, even for LabRole, in both (Learner Lab: `apigatewayv2:CreateApi` → `AccessDeniedException`). That's why the API is exposed through a Function URL.
 > - **`dynamodb:CreateTable` is denied** for the sandbox user. CloudFormation running as LabRole can create the table.
 > - IAM roles can't be created. Use the existing **LabRole**.
 
-> ⚠️ The sandbox **deletes every resource and all data when the session ends** (180-minute timer). Do steps 1–4 and take every screenshot in **one session**.
+> ⚠️ **Do everything in one session:** deploy, test, take every screenshot and record the video. The sandbox deletes every resource when its session ends; in Learner Lab our resources were also gone by a later session. Then clean up (Step 10).
 
 ---
 
@@ -38,17 +38,18 @@ Copy the output into a private note, **not** the repo. This is your `LUMALENS_AD
 mkdir docs\evidence
 ```
 
-**0.4 Start the sandbox**
+**0.4 Start the lab**
 
-1. AWS Academy → **AWS Academy Cloud Foundations** → **Modules** → **Sandbox** → **Sandbox Lingkungan Hidup**.
+1. AWS Academy → **AWS Academy Learner Lab** → **Modules** → **Launch AWS Academy Learner Lab**. (Sandbox: AWS Academy Cloud Foundations → Modules → Sandbox → Sandbox Lingkungan Hidup.)
 2. Click **Start Lab**. Wait until the spinner on Start Lab stops (it can take ~10 minutes).
-3. 📸 The sandbox page with the session timer.
+3. 📸 The lab page with the session timer (green dot next to AWS).
+   To run the scripts from your PC instead of CloudShell: **AWS Details → AWS CLI → Show**, and paste it into `~/.aws/credentials` (Windows: `%USERPROFILE%\.aws\credentials`). Never commit or screenshot it.
 4. Click **AWS** to open the console. If the browser says "You must first log out before logging into a different AWS account", log out of the other AWS account first, then click **AWS** again.
 5. Top-right: check the region is **N. Virginia (us-east-1)**.
 
 **0.5 Open CloudShell**
 
-Click the **CloudShell** icon (bottom-left of the console). It already has the sandbox credentials. The terminal on the AWS Academy page does **not**, and its AWS CLI is too old.
+Click the **CloudShell** icon (bottom-left of the console). It already has the lab credentials. The terminal on the AWS Academy page does **not**, and its AWS CLI is too old.
 
 📸 Run this and screenshot it:
 
@@ -215,7 +216,7 @@ To see the game's reports: `GET /projects/<id>/bugs` with the admin key (newest 
 
 ## Step 5 — S3 bucket and uploads (Week 13, ~10 min)
 
-Adds the screenshot/log bucket `lumalens-shots-542230` and the `POST /uploads` route. Do it in the same session as steps 1–4 (or redo them first: the sandbox wipes everything at the end of a session).
+Adds the screenshot/log bucket `lumalens-shots-542230` and the `POST /uploads` route. Do it in the same session as steps 1–4 (or redo them first if the lab was reset).
 
 > ✅ **Sandbox risks: verified on 26 Nov 2026.** Two things were unknown before Week 13 and both work:
 > 1. **CloudFormation as LabRole can create the S3 bucket** (`lumalens-bucket` CREATE_COMPLETE; Block Public Access, SSE-S3, lifecycle and CORS all applied as in the template), and
@@ -416,7 +417,7 @@ The bucket must be emptied first, or its stack ends in `DELETE_FAILED`. Check: `
 | Symptom | Likely cause |
 |---|---|
 | `not authorized to perform: dynamodb:CreateTable` | Created from the console or CLI as the sandbox user. Use the CloudFormation stack with `--role-arn` LabRole (Step 1) |
-| `not authorized to perform: apigateway:POST` | API Gateway is blocked in the sandbox. Use the Function URL (Step 3) |
+| `not authorized to perform: apigateway:POST` | API Gateway is blocked in AWS Academy (sandbox and Learner Lab). Use the Function URL (Step 3) |
 | `500 internal_error` on every call | Handler isn't `index.handler`, or `TABLE_NAME` is wrong or missing |
 | `500 internal_error` on project routes and every project-key call | `PROJECTS_TABLE_NAME` is missing (CloudWatch shows `PROJECTS_TABLE_NAME env var is not set`) |
 | `500 internal_error` on `GET /projects/{id}/bugs` or `DELETE /projects/{id}` | The `byProject` index is missing or still being built. Check Step 1's last command |
@@ -451,24 +452,26 @@ The bucket must be emptied first, or its stack ends in `DELETE_FAILED`. Check: `
 
 ## Screenshot checklist
 
-- [x] Sandbox session running
-- [x] CloudShell: `aws sts get-caller-identity` and region
-- [x] DynamoDB `LumaLensReports` overview (partition key `id`, on-demand)
+For the final submission, take all of them again in the Learner Lab session (the Week 12–13 screenshots show the older single-key version).
+
+- [ ] Lab session running (Learner Lab)
+- [ ] CloudShell: `aws sts get-caller-identity` and region
+- [ ] DynamoDB `LumaLensReports` overview (partition key `id`, on-demand)
 - [ ] DynamoDB `LumaLensReports` index `byProject`, and `LumaLensProjects` overview
-- [x] CloudFormation stack `lumalens-table` CREATE_COMPLETE
-- [x] Lambda `lumalens-api` overview
-- [x] Lambda execution role LabRole
-- [x] Lambda resource-based policy for the Function URL
-- [x] Lambda Function URL configuration
-- [x] CloudWatch log group and log events
+- [ ] CloudFormation stack `lumalens-table` CREATE_COMPLETE
+- [ ] Lambda `lumalens-api` overview
+- [ ] Lambda execution role LabRole
+- [ ] Lambda resource-based policy for the Function URL
+- [ ] Lambda Function URL configuration
+- [ ] CloudWatch log group and log events
 - [ ] `npm run test:crud` terminal output
-- [x] DynamoDB Explore items with the kept item, and the item detail
+- [ ] DynamoDB Explore items with the kept item, and the item detail
 - [ ] DynamoDB Explore items: the kept project in `LumaLensProjects`, and its bug with `projectId`
-- [x] S3 bucket `lumalens-shots-542230` overview
-- [x] S3 Block Public Access (all four on)
-- [x] CloudFormation stack `lumalens-bucket` CREATE_COMPLETE + Outputs (or the console fallback's lifecycle rule)
-- [x] S3 objects under `screenshots/` and `logs/` after the upload test
-- [x] Upload test terminal output
+- [ ] S3 bucket `lumalens-shots-542230` overview
+- [ ] S3 Block Public Access (all four on)
+- [ ] CloudFormation stack `lumalens-bucket` CREATE_COMPLETE + Outputs (or the console fallback's lifecycle rule)
+- [ ] S3 objects under `screenshots/` and `logs/` after the upload test
+- [ ] Upload test terminal output
 - [ ] Lambda Function URL configuration showing the CORS settings
 - [ ] `npm run test:cors` terminal output
 - [ ] WebGL load failure: browser + DevTools Network, and the report in the project (optional)

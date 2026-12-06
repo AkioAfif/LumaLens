@@ -46,7 +46,7 @@ Every line exists today. Week 12 delivered the API, Week 13 the S3 uploads, proj
 
 ## Deployed vs intended front door
 
-The intended front door is an **API Gateway HTTP API**: payload format 2.0, the 16 routes below (or one `$default` proxy route), stage throttling of 10 req/s with a burst of 20. The AWS Academy Cloud Foundations sandbox this project is deployed in denies `apigateway:POST`, for the sandbox user and for LabRole alike, so the deployed system uses a **Lambda Function URL** instead.
+The intended front door is an **API Gateway HTTP API**: payload format 2.0, the 16 routes below (or one `$default` proxy route), stage throttling of 10 req/s with a burst of 20. AWS Academy denies `apigateway:POST`, for the lab user and for LabRole alike, both in the Cloud Foundations sandbox (Weeks 12–13) and in the Learner Lab where the final version runs (checked 4 Dec 2026), so the deployed system uses a **Lambda Function URL** instead.
 
 Both deliver the same payload format 2.0 event, and the handler routes on `rawPath` and `requestContext.http.method` (named stages are stripped), so the code is identical behind either. See [Future work](#future-work) for what the switch would add.
 
@@ -123,7 +123,7 @@ A project key is checked by loading its project and comparing `sha256(secret)` w
 
 ## IAM
 
-**Actual:** the AWS Academy sandbox can't create IAM roles, so the Lambda runs as the existing **LabRole**. LabRole is much broader than the function needs. The Function URL is public at the AWS level (auth type `NONE`, resource policy allowing `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` via the URL); the key check in the Lambda is what keeps strangers out.
+**Actual:** AWS Academy labs can't create IAM roles, so the Lambda runs as the existing **LabRole**. LabRole is much broader than the function needs. The Function URL is public at the AWS level (auth type `NONE`, resource policy allowing `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction` via the URL); the key check in the Lambda is what keeps strangers out.
 
 **Intended least privilege**, which is what we would attach in a normal account:
 
@@ -179,7 +179,7 @@ It would also need the standard CloudWatch Logs write permissions (`AWSLambdaBas
 
 - **No custom VPC, on purpose.** The Lambda runs in the AWS-managed network. Putting it in a VPC would mean paying for a NAT Gateway (or adding VPC endpoints) to reach DynamoDB and S3, and this project gains nothing from that.
 - **TLS** terminates at the Function URL endpoint. Clients only ever talk HTTPS.
-- **Throttling:** a Function URL has no stage throttling. In the sandbox the limits are the keys, the 10 s Lambda timeout and the account's concurrency limit. With API Gateway (intended), the `$default` stage is throttled to 10 requests/s with a burst of 20.
+- **Throttling:** a Function URL has no stage throttling. In the lab the limits are the keys, the 10 s Lambda timeout and the account's concurrency limit. With API Gateway (intended), the `$default` stage is throttled to 10 requests/s with a burst of 20.
 - **CORS:** configured on the Function URL itself (`--cors`, lab guide Step 3).
   - Settings: origins `*` for the course, methods `GET/POST/PUT/DELETE`, headers `content-type`, `x-lumalens-key` and `x-lumalens-admin-key`.
   - The Function URL answers the browser's preflight `OPTIONS` without invoking the Lambda, so the key check never sees it. The Lambda adds no CORS headers of its own, because adding them twice would break CORS.
@@ -192,7 +192,7 @@ What the deployed system leaves out, and what we would do next. The **priority o
 
 ### 1. API Gateway HTTP API as the front door
 
-**Why it's not deployed:** the sandbox denies `apigateway:POST` for the sandbox user and for LabRole (lab guide, "What the sandbox allows"). The Function URL is the stand-in.
+**Why it's not deployed:** AWS Academy (sandbox and Learner Lab) denies `apigateway:POST` for the lab user and for LabRole (lab guide, "What the lab allows"). The Function URL is the stand-in.
 
 **What it would add** over the Function URL:
 - **Stage throttling**, 10 req/s with a burst of 20, plus **per-route** limits, for example a stricter limit on `POST /bugs`, which is the route game builds call.
@@ -251,4 +251,4 @@ In order of value per effort:
 6. API Gateway + WAF, as soon as the account allows it.
 7. Per-user login.
 
-Items 1–4 are small backend changes that work in the sandbox today.
+Items 1–4 are small backend changes that work in the lab today.

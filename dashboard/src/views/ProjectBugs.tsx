@@ -178,7 +178,7 @@ function ProjectHeader({ api, project, onChanged }: { api: Api; project: Project
           </p>
         </>
       )}
-      {newKey && <KeyReveal projectKey={newKey} onDone={() => setNewKey(undefined)} />}
+      {newKey && <KeyReveal projectKey={newKey} apiUrl={api.apiUrl} engine={project.engine} onDone={() => setNewKey(undefined)} />}
       {error && <ErrorBox message={error} />}
     </section>
   );

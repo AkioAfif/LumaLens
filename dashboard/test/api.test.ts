@@ -19,6 +19,11 @@ function fakeFetch(status: number, body?: unknown) {
 const config = { apiUrl: 'https://api.example.test/ ', token: 'lls_session.token' };
 
 describe('createApi', () => {
+  it('exposes the API URL without the trailing slash, for the game setup steps', () => {
+    expect(createApi(config).apiUrl).toBe('https://api.example.test');
+  });
+
+
   it('sends the session as a Bearer token, never a key, to the trimmed base URL', async () => {
     const { calls, impl } = fakeFetch(200, { items: [], count: 0 });
     await createApi(config, impl).listProjects();
