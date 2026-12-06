@@ -5,7 +5,7 @@ A web page to work through your bug reports:
 - **Landing page:** what LumaLens does, in plain words, on cards, with Lumi (the original pixel-art firefly mascot, drawn in code in `src/pixel.tsx`).
 - **Create account / Log in:** email and password, with the team's invite code to sign up.
 
-- **Projects:** list them, create one (the project key is shown once, with copy), edit, rotate the key, delete.
+- **Projects:** list them, create one (the project key is shown once, with copy, next to the steps to add LumaLens to the game: the Unity git URL, the API URL and where the key goes), edit, rotate the key, delete.
 - **Bugs of a project:**
   - Filters for status, build version and run context (on the server), plus severity and text search (in the page).
   - Sorting, and a summary line: counts by severity, open bugs, editor vs build.
